@@ -54,19 +54,25 @@ QLVI win1_notes_txt
 `mdv1_qlvi`. The executable, extension, and document can be on different
 devices. Quote filenames containing spaces, as in
 `QLVI "win1_My Notes_txt"`. With no filename, `QLVI` opens the filename
-prompt. SuperBASIC resumes when you exit the editor.
+prompt. You can also pass a SuperBASIC string variable. The editor opens
+its own console, and SuperBASIC resumes when you exit.
 
 ## Edit a file
 
 QLvi starts in command mode. Press `i` to insert text and Esc to return to
 command mode. To save and exit, type `:wq` and press Enter.
 
+The bottom row shows the filename, line count, and byte count when you
+open an existing file. It also displays `-- INSERT --`, `-- REPLACE --`,
+command input, and status messages. A `~` marks each unused row below the
+document. Long lines scroll horizontally as you move the cursor.
+
 | Keys | Action |
 | --- | --- |
 | `h`, `j`, `k`, `l` or arrow keys | Move left, down, up, or right |
 | `0`, `^`, `$` | Move to the start, first nonblank character, or end of the line |
 | `w`, `b`, `e` | Move to the next word, previous word, or end of a word |
-| `gg`, `G`, `nG` | Go to the first, last, or numbered line |
+| `1G` or `gg`, `G`, `nG` | Go to the first, last, or numbered line |
 | Ctrl-F / Ctrl-B, Ctrl-D / Ctrl-U | Scroll forward or backward by a full or half page |
 | `i`, `I`, `a`, `A` | Insert at the cursor or first nonblank character, or append after the cursor or at the end of the line |
 | `o`, `O` | Open a line below or above and enter insert mode |
@@ -85,11 +91,54 @@ Press Enter to run a colon command. Counts work with commands such as
 `10j`, `5dd`, and `3yy`. In insert and replace mode, use Backspace or
 Ctrl-Left to erase typed text.
 
+`cw` replaces the word in place, inserts additional characters if needed,
+and removes any leftover original characters when you press Esc. Undo
+has one level, and each insert or replace session counts as one change.
+`.` reuses the last change's count unless you supply a new one. A linewise
+yank or deletion reports the count when it affects more than one line.
+Linewise paste reports the number of lines added. An empty register
+leaves the buffer unchanged.
+
 If the named file does not exist, QLvi opens an empty buffer and shows
 `[New File]`. Use `:w` to create it explicitly, even when the buffer is
 empty. An empty buffer cannot overwrite an existing file. Use `ZZ` or
 `:q!` to leave an empty new buffer without creating a file. When writing
 a copy with `:w filename`, choose a destination that does not exist.
+Writing a copy leaves the original buffer's modified status intact.
+`:wq` and writes to an alternate name require a nonempty buffer.
+
+QLvi preserves tabs, spaces, and existing LF, CRLF, or CR line endings.
+New files use LF. A failed save leaves the editor open. If recovery needs
+the backup file, its name appears in the status row.
+
+## Search and navigate
+
+| Keys | Action |
+| --- | --- |
+| `/pattern`, `?pattern` | Search forward or backward for literal, case-sensitive text |
+| `n`, `N` | Repeat in the direction set by the last `/` or `?` search, or in the opposite direction |
+| `:noh` | Hide the active search display and keep the saved pattern |
+| `:number` | Go to a line, as in `:120` |
+| `:e filename`, `:e! filename` | Open another file, with `!` allowing unsaved edits to be discarded |
+| Ctrl-G | Show the filename, current line, total lines, and visual column |
+| `:set number`, `:set nonumber` | Show or hide line numbers |
+
+Forward wrap reports `search hit BOTTOM, continuing at TOP`. Backward
+wrap reports `search hit TOP, continuing at BOTTOM`. An unsuccessful
+search reports `Pattern not found`. The status row
+shows the active pattern with its `/` or `?` direction prefix. Press Enter
+to run a search. Esc cancels entry and hides the active search display,
+just like `:noh`. `n` or `N` uses the saved pattern and shows it again. An
+empty `/` or `?` search also reuses the saved pattern in that direction.
+Patterns can contain up to 67 typed characters. When a status message and
+a long pattern share the row, the pattern is shortened on screen to make
+room for the message.
+Line and column numbers start at 1. Line numbers stay visible when the
+text scrolls horizontally.
+
+Save changes before using `:e`, or use `:e!` to discard them when the
+new file opens. If opening or reading the new file fails, the current
+buffer and its unsaved changes are kept.
 
 ## Build with Talent/Quanta Assembler Workbench 2.02
 
@@ -99,7 +148,7 @@ emulator for Workbench. Substitute your own device prefix as needed.
 ### Assemble the executable
 
 ```text
-Cmd> heap &12288
+Cmd> heap &16384
 Cmd> asm <start> mdv1_
 Asm> in mdv1_qlvi_asm
 Cmd> sexec mdv1_qlvi <start> <last-word> &1280

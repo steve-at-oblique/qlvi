@@ -1,4 +1,4 @@
-; QLvi Milestone 3. Talent/Quanta, MC68000. SEXEC data space: 1280.
+; QLvi Milestone 4. Talent/Quanta, MC68000. SEXEC data space: 1280.
 ; The gap divides two spans of original file bytes. Model positions
 ; are logical byte offsets independent of the gap position.
 ; A6 is job state, A5 is the private console, A4 is the loading channel.
@@ -141,7 +141,19 @@ join_left   equ 986
 undo_row    equ 988
 join_tally  equ 990
 cw_limit    equ 992
-state_size  equ 996
+find_len    equ 996
+find_dir    equ 998
+find_show   equ 999
+find_pat    equ 1000
+win_cols    equ 1068
+num_width   equ 1070
+num_off     equ 1072
+num_topn    equ 1076
+num_redo    equ 1080
+num_new     equ 1082
+find_wrap   equ 1083
+state_size  equ 1084
+gutter      equ 11
 redraw_one  equ 126
 redraw_two  equ 127
 row_chunk   equ 256
@@ -153,6 +165,9 @@ start   bra     main
 main    movea.l a7,a1
         lea     0-state_size(a7),a7
         movea.l a7,a6
+        clr.l   find_len(a6)
+        clr.w   num_width(a6)
+        clr.l   num_redo(a6)
         clr.l   snap_mem(a6)
         clr.l   cur_list(a6)
         clr.l   cur_used(a6)
@@ -211,6 +226,7 @@ copy_arg
         dbra    d1,copy_arg
         lea     path_buf(a6),a2
         bsr     resolve_path
+        lea     path_buf(a6),a0
         bsr     load_file
         tst.l   d0
         beq     opened
@@ -231,7 +247,9 @@ show_error
         move.l  d7,d0
         bra     finish
 
-opened  move.l  doc_size(a6),gap_at(a6)
+opened  clr.l   num_off(a6)
+        move.l  #1,num_topn(a6)
+        move.l  doc_size(a6),gap_at(a6)
         bsr     detect_eol
         bsr     count_lines
         bsr     initial_status
@@ -262,6 +280,10 @@ key_loop
 dispatch
         move.b  key_prefix(a6),d0
         cmpi.b  #':',d0
+        beq     colon_key
+        cmpi.b  #'/',d0
+        beq     colon_key
+        cmpi.b  #'?',d0
         beq     colon_key
         tst.b   d0
         bne.s   operator
@@ -330,6 +352,16 @@ chk_r   cmpi.b  #'r',d0
         bra     key_loop
 normal  cmpi.b  #':',d1
         beq     colon_start
+        cmpi.b  #'/',d1
+        beq     colon_start
+        cmpi.b  #'?',d1
+        beq     colon_start
+        cmpi.b  #'n',d1
+        beq     find_same
+        cmpi.b  #'N',d1
+        beq     find_opp
+        cmpi.b  #7,d1
+        beq     file_pos
         cmpi.b  #'0',d1
         beq     line_start
         cmpi.b  #'$',d1
@@ -367,14 +399,18 @@ half    cmpi.b  #4,d1
         bra     edit_command
 
 colon_start
-        move.b  #':',key_prefix(a6)
-        move.b  #':',status_buf(a6)
+        move.b  d1,key_prefix(a6)
+        move.b  d1,status_buf(a6)
         move.w  #1,status_len(a6)
         st      status_dirty(a6)
         bra     refresh
 colon_key
         cmpi.b  #27,d1
+        bne.s   cmd_key
+        cmpi.b  #':',key_prefix(a6)
         beq     clear_msg
+        bra     hide_find
+cmd_key
         move.w  status_len(a6),d4
         cmpi.b  #10,d1
         beq     colon_go
@@ -388,13 +424,13 @@ colon_key
         blo     key_loop
         cmpi.b  #192,d1
         bhs     key_loop
-        cmpi.w  #67,d4
+        cmpi.w  #68,d4
         bhs     key_loop
         lea     status_buf(a6),a0
         move.b  d1,(a0,d4.w)
         addq.w  #1,d4
         move.w  d4,status_len(a6)
-        cmp.w   view_cols(a6),d4
+        cmp.w   win_cols(a6),d4
         bhs.s   col_refresh
         moveq   #sd_curs,d0
         bsr     console
@@ -408,7 +444,7 @@ colon_bs
         bls     key_loop
         subq.w  #1,d4
         move.w  d4,status_len(a6)
-        cmp.w   view_cols(a6),d4
+        cmp.w   win_cols(a6),d4
         bhs.s   col_refresh
         moveq   #sd_curs,d0
         bsr     console
@@ -426,6 +462,8 @@ col_refresh
         bra     refresh
 
 colon_go
+        cmpi.b  #':',key_prefix(a6)
+        bne     find_new
         clr.b   key_prefix(a6)
         subq.w  #1,d4
         lea     status_buf+1(a6),a0
@@ -433,6 +471,17 @@ colon_go
         beq     clear_msg
         cmpi.b  #'w',(a0)
         beq     write_cmd
+        cmpi.b  #'e',(a0)
+        beq     edit_file
+        cmpi.b  #'s',(a0)
+        beq     set_cmd
+        cmpi.b  #'n',(a0)
+        beq     find_off
+        cmpi.b  #'0',(a0)
+        blo.s   colon_q
+        cmpi.b  #'9',(a0)
+        bls     colon_num
+colon_q
         cmpi.b  #'q',(a0)
         bne.s   bad_cmd
         cmpi.w  #1,d4
@@ -460,6 +509,315 @@ show_msg
         bsr     append
         bsr     set_status
         bra     refresh
+
+find_off
+        cmpi.w  #3,d4
+        bne     bad_cmd
+        cmpi.b  #'o',1(a0)
+        bne     bad_cmd
+        cmpi.b  #'h',2(a0)
+        bne     bad_cmd
+hide_find
+        clr.b   find_show(a6)
+        bra     clear_msg
+
+; Parse decimal line numbers over the full document range, saturating
+; oversized values so that the shared line seek lands at the last line.
+colon_num
+        subq.w  #1,d4
+        moveq   #0,d6
+num_digit
+        moveq   #0,d0
+        move.b  (a0)+,d0
+        subi.b  #'0',d0
+        cmpi.b  #9,d0
+        bhi     bad_cmd
+        cmpi.l  #214748364,d6
+        bhi.s   num_cap
+        move.l  d6,d1
+        lsl.l   #2,d6
+        add.l   d1,d6
+        add.l   d6,d6
+        add.l   d0,d6
+        bpl.s   num_more
+num_cap move.l  #$7fffffff,d6
+num_more
+        dbra    d4,num_digit
+        moveq   #0,d5
+        bsr     seek_num
+        clr.w   status_len(a6)
+        st      status_dirty(a6)
+        clr.l   goal_col(a6)
+        bra     moved
+
+; The current search is a literal string of logical buffer bytes.
+; Candidate starts form one ring. Matches never cross the document end.
+find_new
+        clr.b   key_prefix(a6)
+        subq.w  #1,d4
+        beq.s   find_prev
+        move.w  d4,find_len(a6)
+        lea     status_buf+1(a6),a0
+        lea     find_pat(a6),a1
+        subq.w  #1,d4
+find_cpy
+        move.b  (a0)+,(a1)+
+        dbra    d4,find_cpy
+find_prev
+        tst.w   find_len(a6)
+        beq.s   find_none
+        moveq   #1,d6
+        cmpi.b  #'/',status_buf(a6)
+        beq.s   find_save
+        neg.l   d6
+find_save
+        move.b  d6,find_dir(a6)
+        bra.s   find_run
+find_same
+        move.b  find_dir(a6),d6
+        ext.w   d6
+        ext.l   d6
+        bra.s   find_have
+find_opp
+        move.b  find_dir(a6),d6
+        ext.w   d6
+        ext.l   d6
+        neg.l   d6
+find_have
+        tst.w   find_len(a6)
+        bne.s   find_run
+find_none
+        lea     no_find(pc),a0
+        bra     show_msg
+find_run
+        move.b  d6,find_show(a6)
+        clr.b   find_wrap(a6)
+        moveq   #0,d4
+        move.w  find_len(a6),d4
+        move.l  doc_size(a6),d3
+        sub.l   d4,d3
+        bcs     find_fail
+        movea.l doc_base(a6),a2
+        adda.l  gap_at(a6),a2
+        move.l  cur_byte(a6),d2
+        move.w  op_num(a6),d7
+        bne.s   find_next
+        moveq   #1,d7
+find_next
+        move.l  d3,d1
+find_step
+        add.l   d6,d2
+        bmi.s   wrap_top
+        cmp.l   d3,d2
+        bls.s   find_test
+        tst.l   d6
+        bmi.s   find_last
+        st      find_wrap(a6)
+        moveq   #0,d2
+        bra.s   find_test
+wrap_top
+        st      find_wrap(a6)
+find_last
+        move.l  d3,d2
+find_test
+        move.l  d2,d5
+        bsr     map_byte
+        lea     find_pat(a6),a1
+        move.w  d4,d0
+        subq.w  #1,d0
+        bra.s   find_cmp
+find_more
+        cmpa.l  a2,a0
+        bne.s   find_cmp
+        adda.l  gap_size(a6),a0
+find_cmp
+        cmpm.b  (a1)+,(a0)+
+        bne.s   find_diff
+        dbra    d0,find_more
+        subq.w  #1,d7
+        bne.s   find_next
+        move.l  d2,edit_pos(a6)
+        clr.w   status_len(a6)
+        tst.b   find_wrap(a6)
+        beq.s   find_move
+        lea     wrap_fwd(pc),a0
+        tst.b   find_show(a6)
+        bpl.s   wrap_msg
+        lea     wrap_rev(pc),a0
+wrap_msg
+        lea     status_buf(a6),a1
+        bsr     append
+        bsr     set_status
+find_move
+        bsr     position_edit
+        st      status_dirty(a6)
+        bra     update_view
+find_diff
+        subq.l  #1,d1
+        bpl.s   find_step
+find_fail
+        lea     not_found(pc),a0
+        bra     show_msg
+
+; Seek a one-based line number, clamped to the document.
+seek_num
+        subq.l  #1,d6
+        ble.s   num_done
+        cmp.l   line_count(a6),d6
+        bhs.s   seek_last
+seek_step
+        bsr     next_line
+        subq.l  #1,d6
+        bne.s   seek_step
+num_done
+        rts
+seek_last
+        move.l  last_line(a6),d5
+        rts
+
+; Count from a known line start to the cursor line.
+file_pos
+        bsr     num_sync
+        moveq   #0,d0
+        move.w  cur_row(a6),d0
+        add.l   d0,d6
+        move.l  d6,-(a7)
+        bsr     statname
+        lea     pos_msg(pc),a0
+        bsr     append
+        move.l  (a7)+,d0
+        bsr     decimal
+        lea     of_msg(pc),a0
+        bsr     append
+        move.l  line_count(a6),d0
+        bsr     decimal
+        lea     col_msg(pc),a0
+        bsr     append
+        move.l  cur_col(a6),d0
+        addq.l  #1,d0
+        bsr     decimal
+        bsr     set_status
+        bra     refresh
+; Stage the new document while retaining the original allocation and
+; metadata. A failed load leaves the original buffer and undo intact.
+edit_file
+        subq.w  #1,d4
+        beq     bad_cmd
+        addq.l  #1,a0
+        moveq   #0,d7
+        cmpi.b  #'!',(a0)
+        bne.s   edit_sep
+        st      d7
+        addq.l  #1,a0
+        subq.w  #1,d4
+        beq     bad_cmd
+edit_sep
+        cmpi.b  #' ',(a0)
+        bne     bad_cmd
+edit_trim
+        addq.l  #1,a0
+        subq.w  #1,d4
+        beq     bad_cmd
+        cmpi.b  #' ',(a0)
+        beq.s   edit_trim
+edit_tail
+        cmpi.b  #' ',-1(a0,d4.w)
+        bne.s   edit_name
+        subq.w  #1,d4
+        bra.s   edit_tail
+edit_name
+        cmpi.w  #64,d4
+        bhi     bad_cmd
+        tst.b   d7
+        bne.s   edit_load
+        tst.b   modified(a6)
+        beq.s   edit_load
+        lea     edit_warn(pc),a0
+        bra     show_msg
+edit_load
+        lea     tmp_path(a6),a1
+        move.w  d4,(a1)+
+        bsr     emit_name
+        lea     tmp_path(a6),a1
+        lea     save_path(a6),a0
+        bsr     copy_name
+        lea     save_path(a6),a2
+        bsr     resolve_path
+        move.w  new_file(a6),-(a7)
+        move.l  doc_size(a6),-(a7)
+        move.l  doc_base(a6),-(a7)
+        clr.b   new_file(a6)
+        clr.l   doc_size(a6)
+        clr.l   doc_base(a6)
+        lea     save_path(a6),a0
+        bsr     load_file
+        tst.l   d0
+        bne.s   edit_err
+
+        movea.l (a7)+,a0
+        addq.l  #6,a7
+        bsr     release_mem
+        lea     save_path(a6),a1
+        lea     path_buf(a6),a0
+        bsr     copy_name
+        lea     tmp_path(a6),a1
+        lea     arg_buf(a6),a0
+        move.l  a0,file_name(a6)
+        bsr     copy_name
+        clr.l   gap_size(a6)
+        clr.l   cur_line(a6)
+        clr.l   cur_byte(a6)
+        clr.l   cur_col(a6)
+        clr.l   goal_col(a6)
+        clr.l   top_line(a6)
+        clr.l   left_col(a6)
+        clr.w   cur_row(a6)
+        clr.w   shift_rows(a6)
+        clr.b   modified(a6)
+        clr.b   eol_kind(a6)
+        clr.l   undo_used(a6)
+        clr.b   dot_cmd(a6)
+        bra     opened
+edit_err
+        move.l  d0,d7
+        movea.l doc_base(a6),a0
+        bsr     release_mem
+        move.l  (a7)+,doc_base(a6)
+        move.l  (a7)+,doc_size(a6)
+        move.w  (a7)+,new_file(a6)
+        lea     status_buf(a6),a1
+        lea     load_error(pc),a0
+        bsr     append
+        move.l  d7,d0
+        neg.l   d0
+        bsr     decimal
+        bsr     set_status
+        bra     refresh
+
+set_cmd moveq   #gutter,d6
+        lea     set_num(pc),a1
+        cmpi.w  #10,d4
+        beq.s   set_cmp
+        moveq   #0,d6
+        lea     set_non(pc),a1
+        cmpi.w  #12,d4
+        bne     bad_cmd
+set_cmp subq.w  #1,d4
+set_char
+        cmpm.b  (a0)+,(a1)+
+        bne     bad_cmd
+        dbra    d4,set_char
+        cmp.w   num_width(a6),d6
+        beq     clear_msg
+        move.w  win_cols(a6),d0
+        sub.w   d6,d0
+        ble     bad_cmd
+        move.w  d0,view_cols(a6)
+        move.w  d6,num_width(a6)
+        clr.w   status_len(a6)
+        st      status_dirty(a6)
+        st      view_dirty(a6)
+        bra     check_horizontal
 
 finish  move.l  d0,d7
         moveq   #sd_curs,d0
@@ -491,7 +849,7 @@ prompt_name
         moveq   #0,d4
         moveq   #0,d5
         moveq   #0,d6
-        move.w  view_cols(a6),d5
+        move.w  win_cols(a6),d5
         subq.w  #7,d5
         ble     name_done
         cmpi.w  #64,d5
@@ -676,6 +1034,7 @@ center  andi.w  #$fffe,d0
         tst.w   d1
         beq.s   bad_view
         move.w  d1,view_cols(a6)
+        move.w  d1,win_cols(a6)
         move.w  geometry+2(a6),d1
         subq.w  #1,d1
         ble.s   bad_view
@@ -998,7 +1357,6 @@ path_done
 ; Read the documented file length, then fill a single job-owned block
 ; directly with bounded IOB.FMUL requests. Count bytes actually received.
 load_file
-        lea     path_buf(a6),a0
         moveq   #-1,d1
         moveq   #1,d3
         moveq   #io_open,d0
@@ -1570,12 +1928,10 @@ goto_line
         tst.w   op_num(a6)
         beq     final_line
 counted_g
-        bsr     get_count
+        moveq   #0,d6
+        move.w  op_num(a6),d6
         moveq   #0,d5
-        subq.w  #1,d4
-        beq.s   goto_found
-        bsr     walk_down
-goto_found
+        bsr     seek_num
         clr.l   goal_col(a6)
         bra     moved
 cnt_eol
@@ -1996,7 +2352,20 @@ ins_apply
         bne     edit_paint
         ; Enter at EOF terminates the current row and opens a virtual
         ; blank row. The other displayed lines retain their pixels.
+        move.l  cur_line(a6),d0
+        cmp.l   edit_start(a6),d0
+        bne.s   eof_move
         bsr     record_tail
+        tst.w   num_width(a6)
+        beq.s   eof_move
+        moveq   #sd_curs,d0
+        bsr     console
+        moveq   #0,d1
+        move.w  cur_row(a6),d2
+        bsr     set_cursor
+        move.w  cur_row(a6),d5
+        bsr     draw_num
+eof_move
         move.l  doc_size(a6),cur_line(a6)
         move.l  doc_size(a6),cur_byte(a6)
         clr.l   cur_col(a6)
@@ -2455,6 +2824,12 @@ cell_only
         st      single_cell(a6)
 
 splice_put
+        move.l  edit_start(a6),d0
+        cmp.l   num_off(a6),d0
+        bhs.s   cache_ok
+        clr.l   num_off(a6)
+        move.l  #1,num_topn(a6)
+cache_ok
         sub.l   d7,doc_size(a6)
         add.l   d7,gap_size(a6)
         movea.l doc_base(a6),a0
@@ -2593,6 +2968,7 @@ one_row move.b  #redraw_one,line_dirty(a6)
         bra     position_edit
 
 record_tail
+        st      num_new(a6)
         move.l  cur_line(a6),last_line(a6)
         moveq   #0,d1
         move.w  view_rows(a6),d1
@@ -3599,6 +3975,10 @@ replay_stop
 ; Paint just the newly exposed rows, even for a partial page.
 paint   moveq   #sd_curs,d0
         bsr     console
+        tst.w   num_width(a6)
+        beq.s   paint_go
+        bsr     num_sync
+paint_go
         move.w  shift_rows(a6),d6
         beq     paint_full
         clr.w   shift_rows(a6)
@@ -3684,6 +4064,11 @@ paint_shift
         tst.l   d0
         bne     scroll_fail
         st      status_dirty(a6)
+        tst.w   num_width(a6)
+        beq.s   draw_struct
+        move.w  edit_row(a6),d0
+        addq.w  #1,d0
+        move.w  d0,num_redo(a6)
 draw_struct
         clr.b   row_dirty(a6)
         clr.w   part_col(a6)
@@ -3764,7 +4149,15 @@ paint_edit
         bsr     console
         bra.s   paint_clean
 paint_real
+        tst.w   num_width(a6)
+        beq.s   suffix_x
+        tst.b   num_new(a6)
+        beq.s   suffix_x
+        bsr     draw_row
+        bra.s   paint_clean
+suffix_x
         move.w  part_col(a6),d1
+        add.w   num_width(a6),d1
         move.w  d5,d2
         bsr     set_cursor
         cmpi.b  #2,d6
@@ -3794,7 +4187,12 @@ draw_row
         moveq   #sd_clrln,d0
         bsr     console
         cmp.l   doc_size(a6),d4
-        blo     render_line
+        bhs.s   row_empty
+        tst.w   num_width(a6)
+        beq     render_line
+        bsr     draw_num
+        bra     render_line
+row_empty
         tst.b   edit_mode(a6)
         beq.s   row_tilde
         cmp.w   cur_row(a6),d5
@@ -3804,25 +4202,106 @@ row_tilde
         moveq   #io_sbyte,d0
         bra     console
 paint_status
+        clr.b   num_new(a6)
+        tst.w   num_redo(a6)
+        beq.s   status_go
+        bsr     redo_num
+status_go
         tst.b   status_dirty(a6)
         beq.s   paint_cursor
         bsr     draw_status
 paint_cursor
         move.l  cur_col(a6),d1
         sub.l   left_col(a6),d1
+        add.w   num_width(a6),d1
         move.w  cur_row(a6),d2
-        cmpi.b  #':',key_prefix(a6)
+        move.b  key_prefix(a6),d0
+        cmpi.b  #':',d0
+        beq.s   cmd_curs
+        cmpi.b  #'/',d0
+        beq.s   cmd_curs
+        cmpi.b  #'?',d0
         bne.s   cursor_ready
+cmd_curs
         move.w  view_rows(a6),d2
         move.w  status_len(a6),d1
-        cmp.w   view_cols(a6),d1
+        cmp.w   win_cols(a6),d1
         blo.s   cursor_ready
-        move.w  view_cols(a6),d1
+        move.w  win_cols(a6),d1
         subq.w  #1,d1
 cursor_ready
         bsr     set_cursor
         moveq   #sd_cure,d0
         bra     console
+
+; Cache the one-based number of the viewport anchor. Normal scrolling
+; walks only the distance moved and each row number is anchor plus row.
+num_sync
+        move.l  top_line(a6),d4
+        move.l  num_off(a6),d5
+        move.l  num_topn(a6),d6
+numwalk
+        cmp.l   d4,d5
+        beq.s   numready
+        bhi.s   numback
+        bsr     next_line
+        addq.l  #1,d6
+        bra.s   numwalk
+numback
+        bsr     prev_line
+        subq.l  #1,d6
+        bra.s   numwalk
+numready
+        move.l  d5,num_off(a6)
+        move.l  d6,num_topn(a6)
+        rts
+
+; Renumber only existing rows moved by a structural scroll. Their
+; text stays in place after the native scroll.
+redo_num
+        moveq   #0,d5
+        move.w  num_redo(a6),d5
+        clr.w   num_redo(a6)
+        subq.w  #1,d5
+redo_row
+        move.l  num_topn(a6),d0
+        add.l   d5,d0
+        cmp.l   line_count(a6),d0
+        bhi.s   redo_done
+        moveq   #0,d1
+        move.w  d5,d2
+        bsr     set_cursor
+        bsr.s   draw_num
+        addq.w  #1,d5
+        cmp.w   view_rows(a6),d5
+        blo.s   redo_row
+redo_done
+        rts
+
+; Right-align the number in ten cells, followed by one space.
+; Preserve the row and document offset in D5 and D4 for the renderer.
+draw_num
+        lea     row_buf+gutter-1(a6),a1
+        moveq   #gutter-1,d0
+num_space
+        move.b  #' ',-(a1)
+        subq.w  #1,d0
+        bne.s   num_space
+        moveq   #0,d0
+        move.w  d5,d0
+        add.l   num_topn(a6),d0
+        lea     row_buf+gutter(a6),a1
+        bsr     decimal
+        lea     row_buf+gutter(a6),a0
+        lea     -1(a0),a2
+        move.b  #' ',(a2)
+num_align
+        move.b  -(a1),-(a2)
+        cmpa.l  a0,a1
+        bhi.s   num_align
+        lea     row_buf(a6),a1
+        moveq   #gutter,d2
+        bra     send_bytes
 
 render_line
         move.l  d4,d5
@@ -3873,25 +4352,86 @@ flush_row
         move.l  a3,d2
         sub.l   a1,d2
         beq.s   empty_row
-        bra.s   send_bytes
+        bra     send_bytes
 empty_row
         rts
 
 draw_status
+        move.l  d4,-(a7)
         clr.b   status_dirty(a6)
         moveq   #0,d1
         move.w  view_rows(a6),d2
-        bsr.s   set_cursor
+        bsr     set_cursor
         moveq   #sd_clrln,d0
-        bsr.s   console
+        bsr     console
+        move.w  win_cols(a6),d4
+        tst.b   find_show(a6)
+        beq.s   stat_text
+        tst.b   key_prefix(a6)
+        bne.s   stat_text
+        bsr.s   stat_find
+stat_text
         move.w  status_len(a6),d2
-        cmp.w   view_cols(a6),d2
+        cmp.w   d4,d2
         bls.s   status_fits
-        move.w  view_cols(a6),d2
+        move.w  d4,d2
 status_fits
+        move.l  (a7)+,d4
         tst.w   d2
-        beq.s   empty_row
+        beq     empty_row
         lea     status_buf(a6),a1
+        bra     send_bytes
+
+; Keep the saved search visible beside status messages. Reserve room for
+; the message and shorten the displayed pattern when the row is too narrow.
+stat_find
+        lea     row_buf(a6),a1
+        moveq   #'/',d0
+        tst.b   find_show(a6)
+        bpl.s   stat_dir
+        moveq   #'?',d0
+stat_dir
+        move.b  d0,(a1)+
+        move.w  d4,d2
+        subq.w  #1,d2
+        beq.s   stat_emit
+        tst.w   status_len(a6)
+        beq.s   stat_cap
+        cmpi.w  #2,d2
+        blo.s   stat_cap
+        sub.w   status_len(a6),d2
+        subq.w  #1,d2
+        bgt.s   stat_cap
+        moveq   #1,d2
+stat_cap
+        cmp.w   find_len(a6),d2
+        bls.s   stat_copy
+        move.w  find_len(a6),d2
+stat_copy
+        lea     find_pat(a6),a0
+        subq.w  #1,d2
+stat_byte
+        move.b  (a0)+,(a1)+
+        dbra    d2,stat_byte
+        lea     row_buf(a6),a0
+        move.l  a1,d2
+        sub.l   a0,d2
+        cmp.w   d4,d2
+        bhs.s   stat_send
+        tst.w   status_len(a6)
+        beq.s   stat_send
+        move.b  #' ',(a1)+
+        bra.s   stat_len
+stat_emit
+        lea     row_buf(a6),a0
+stat_len
+        move.l  a1,d2
+        sub.l   a0,d2
+stat_send
+        sub.w   d2,d4
+        movea.l a0,a1
+        bra     send_bytes
+
 send_bytes
         moveq   #io_sstrg,d0
         bra.s   console
@@ -3906,6 +4446,13 @@ console movea.l a5,a0
         rts
 
 initial_status
+        bsr.s   statname
+        tst.b   new_file(a6)
+        beq.s   show_counts
+        lea     new_msg(pc),a0
+        bsr.s   append
+        bra.s   set_status
+statname
         lea     status_buf(a6),a1
         move.b  #34,(a1)+
         movea.l file_name(a6),a0
@@ -3921,11 +4468,7 @@ status_char
         dbra    d1,status_name
         move.b  #34,(a1)+
         move.b  #' ',(a1)+
-        tst.b   new_file(a6)
-        beq.s   show_counts
-        lea     new_msg(pc),a0
-        bsr.s   append
-        bra.s   set_status
+        rts
 show_counts
         move.l  line_count(a6),d0
         bsr.s   decimal
@@ -4006,4 +4549,15 @@ yank_msg dc.b ' lines yanked',0
 fewer_msg dc.b ' fewer lines',0
 more_msg dc.b ' more lines',0
 one_more dc.b ' more line',0,0,0,0
+no_find dc.b 'No previous search',0
+not_found dc.b 'Pattern not found',0
+wrap_fwd dc.b 'search hit BOTTOM, continuing at TOP',0
+wrap_rev dc.b 'search hit TOP, continuing at BOTTOM',0
+edit_warn dc.b 'Unsaved changes. Use :w or :e!',0
+pos_msg dc.b 'line ',0
+of_msg dc.b '/',0
+col_msg dc.b ' col ',0
+set_num dc.b 'set number'
+set_non dc.b 'set nonumber'
+        dc.b 0,0
         end
