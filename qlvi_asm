@@ -1,6 +1,6 @@
-; QLvi Milestone 1. Talent/Quanta, MC68000. SEXEC data space: 768.
-; The document is the occupied left span of a gap buffer. There is
-; no right span in the viewer. All positions in the model are offsets.
+; QLvi Milestone 2. Talent/Quanta, MC68000. SEXEC data space: 1152.
+; The gap divides two spans of original file bytes. Model positions
+; are logical byte offsets independent of the gap position.
 ; A6 is job state, A5 is the private console, A4 is the loading channel.
 ; Workbench 2.02 distinguishes symbols by their first eight characters.
 
@@ -10,6 +10,8 @@ os_alchp    equ $18
 os_rechp    equ $19
 os_open     equ 1
 os_close    equ 2
+os_delet    equ 4
+
 os_fbyt    equ 1
 os_fmul    equ 3
 os_sbyt    equ 5
@@ -21,13 +23,17 @@ os_ecur    equ $0e
 os_dcur    equ $0f
 os_scur    equ $10
 os_scrt    equ $19
+os_scrb    equ $1a
 os_clra    equ $20
 os_clrl    equ $23
+os_clrr    equ $24
 os_spap    equ $27
 os_sstr    equ $28
 os_sink    equ $29
 os_ssiz    equ $2d
 os_rhdr    equ $47
+os_flush   equ $41
+os_rnam    equ $4a
 os_flim    equ $6c
 os_eof     equ -10
 os_bp      equ -15
@@ -62,7 +68,6 @@ status_len  equ 50
 status_dirty equ 52
 view_dirty  equ 53
 key_prefix  equ 54
-scroll_dir  equ 55
 geometry    equ 56
 row_pixels  equ geometry+6
 path_buf    equ 64
@@ -74,7 +79,31 @@ snap_mem    equ 572
 cur_list    equ 576
 cur_used    equ 580
 snap_kind   equ 582
-state_size  equ 584
+gap_at      equ 584
+gap_size    equ 588
+edit_pos    equ 592
+edit_floor  equ 596
+edit_mode   equ 600
+modified    equ 601
+new_file    equ 602
+eol_kind    equ 603
+row_dirty   equ 604
+part_col    equ 606
+edit_start  equ 608
+edit_end    equ 612
+edit_len    equ 616
+edit_data   equ 618
+save_path   equ 690
+tmp_path    equ 756
+bak_path    equ 822
+save_kind   equ 888
+mut_lines   equ 889
+line_dirty  equ 890
+single_cell equ 891
+edit_row    equ 892
+edit_line   equ 894
+shift_rows  equ 898
+state_size  equ 900
 row_chunk   equ 256
 
 start   bra     main
@@ -87,6 +116,13 @@ main    movea.l a7,a1
         clr.l   snap_mem(a6)
         clr.l   cur_list(a6)
         clr.l   cur_used(a6)
+        lea     gap_at(a6),a0
+        moveq   #8,d0
+zero_edit
+        clr.l   (a0)+
+        dbra    d0,zero_edit
+        clr.l   save_kind(a6)
+        clr.w   shift_rows(a6)
         movea.l a6,a0
         moveq   #15,d0
 zero    clr.l   (a0)+
@@ -129,6 +165,7 @@ argument_ready
 copy_arg
         move.b  (a0)+,(a1)+
         dbra    d1,copy_arg
+        lea     path_buf(a6),a2
         bsr     resolve_path
         bsr     load_file
         tst.l   d0
@@ -150,7 +187,16 @@ show_error
         move.l  d7,d0
         bra     finish
 
-opened  bsr     index_document
+opened  move.l  doc_size(a6),gap_at(a6)
+        bsr     detect_eol
+        bsr     count_lines
+        bsr     initial_status
+        st      view_dirty(a6)
+        bra.s   refresh
+count_lines
+        clr.l   line_count(a6)
+        clr.l   last_line(a6)
+        bsr     index_document
         move.l  last_line(a6),d5
         move.w  view_rows(a6),d4
         subq.w  #1,d4
@@ -158,19 +204,30 @@ opened  bsr     index_document
         bsr     walk_up
 have_last_top
         move.l  d5,last_top(a6)
-        bsr     initial_status
-        st      view_dirty(a6)
+        rts
 refresh bsr     paint
 key_loop
         bsr     get_key
         cmpi.l  #0,d0
         bne     finish
+        tst.b   edit_mode(a6)
+        bne     edit_key
         move.b  key_prefix(a6),d0
-        clr.b   key_prefix(a6)
         cmpi.b  #':',d0
         beq     colon_key
-        cmpi.b  #'q',d0
-        beq     colon_enter
+        clr.b   key_prefix(a6)
+        cmpi.b  #'d',d0
+        bne.s   chk_zz
+        cmpi.b  #'d',d1
+        beq     del_line
+        bra     normal
+chk_zz  cmpi.b  #'Z',d0
+        bne.s   chk_r
+        cmpi.b  #'Z',d1
+        beq     save_zz
+        bra     normal
+chk_r   cmpi.b  #'r',d0
+        beq     one_repl
         cmpi.b  #'1',d0
         bne.s   normal
         cmpi.b  #'G',d1
@@ -213,7 +270,7 @@ half    cmpi.b  #4,d1
         beq     forward
         cmpi.b  #21,d1
         beq     backward
-        bra     key_loop
+        bra     edit_command
 
 prefix_one
         move.b  #'1',key_prefix(a6)
@@ -225,23 +282,92 @@ colon_start
         st      status_dirty(a6)
         bra     refresh
 colon_key
-        cmpi.b  #'q',d1
-        bne.s   colon_cancel
-        move.b  #'q',status_buf+1(a6)
-        move.w  #2,status_len(a6)
-        move.b  #'q',key_prefix(a6)
+        cmpi.b  #27,d1
+        beq     clear_msg
+        move.w  status_len(a6),d4
+        cmpi.b  #10,d1
+        beq     colon_go
+        cmpi.b  #13,d1
+        beq     colon_go
+        cmpi.b  #8,d1
+        beq.s   colon_bs
+        cmpi.b  #194,d1
+        beq.s   colon_bs
+        cmpi.b  #32,d1
+        blo     key_loop
+        cmpi.b  #192,d1
+        bhs     key_loop
+        cmpi.w  #67,d4
+        bhs     key_loop
+        lea     status_buf(a6),a0
+        move.b  d1,(a0,d4.w)
+        addq.w  #1,d4
+        move.w  d4,status_len(a6)
+        cmp.w   view_cols(a6),d4
+        bhs.s   col_refresh
+        moveq   #os_dcur,d0
+        bsr     console
+        lea     status_buf(a6),a0
+        move.b  -1(a0,d4.w),d1
+        moveq   #os_sbyt,d0
+        bsr     console
+        bra.s   col_cursor
+colon_bs
+        cmpi.w  #1,d4
+        bls     key_loop
+        subq.w  #1,d4
+        move.w  d4,status_len(a6)
+        cmp.w   view_cols(a6),d4
+        bhs.s   col_refresh
+        moveq   #os_dcur,d0
+        bsr     console
+        move.w  d4,d1
+        move.w  view_rows(a6),d2
+        bsr     set_cursor
+        moveq   #os_clrr,d0
+        bsr     console
+col_cursor
+        moveq   #os_ecur,d0
+        bsr     console
+        bra     key_loop
+col_refresh
         st      status_dirty(a6)
         bra     refresh
-colon_enter
-        cmpi.b  #10,d1
+
+colon_go
+        clr.b   key_prefix(a6)
+        subq.w  #1,d4
+        lea     status_buf+1(a6),a0
+        tst.w   d4
+        beq     clear_msg
+        cmpi.b  #'w',(a0)
+        beq     write_cmd
+        cmpi.b  #'q',(a0)
+        bne.s   bad_cmd
+        cmpi.w  #1,d4
+        beq.s   check_mod
+        cmpi.w  #2,d4
+        bne.s   bad_cmd
+        cmpi.b  #'!',1(a0)
         beq.s   quit
-        cmpi.b  #13,d1
-        bne.s   colon_cancel
+bad_cmd lea     unknown_msg(pc),a0
+        bra     show_msg
+check_mod
+        tst.b   modified(a6)
+        beq.s   quit
+        lea     changed_msg(pc),a0
+        bra     show_msg
 quit    moveq   #0,d0
         bra     finish
-colon_cancel
+clear_msg
+        clr.b   key_prefix(a6)
         clr.w   status_len(a6)
         st      status_dirty(a6)
+        bra     refresh
+show_msg
+        lea     status_buf(a6),a1
+        bsr     append
+        bsr     set_status
         bra     refresh
 
 finish  move.l  d0,d7
@@ -269,22 +395,21 @@ prompt_name
         moveq   #0,d5
         move.w  view_cols(a6),d5
         subq.w  #7,d5
-        ble.s   name_done
+        ble     name_done
         cmpi.w  #64,d5
         bls.s   prompt_draw
         moveq   #64,d5
 prompt_draw
-        moveq   #os_dcur,d0
-        bsr     console
-        move.w  d4,d0
-        addq.w  #6,d0
-        move.w  d0,status_len(a6)
+
+        move.w  #6,status_len(a6)
         bsr     draw_status
+prompt_on
         moveq   #os_ecur,d0
         bsr     console
+prompt_key
         bsr     get_key
         tst.l   d0
-        bne.s   prompt_return
+        bne     prompt_return
         cmpi.b  #27,d1
         beq.s   prompt_cancel
         cmpi.b  #10,d1
@@ -296,18 +421,32 @@ prompt_draw
         cmpi.b  #194,d1
         beq.s   prompt_back
         cmpi.b  #32,d1
-        blo.s   prompt_draw
+        blo.s   prompt_key
         cmp.w   d5,d4
-        bhs.s   prompt_draw
+        bhs.s   prompt_key
         lea     status_buf+6(a6),a0
         move.b  d1,(a0,d4.w)
+        moveq   #os_dcur,d0
+        bsr     console
+        lea     status_buf+6(a6),a0
+        move.b  (a0,d4.w),d1
         addq.w  #1,d4
-        bra.s   prompt_draw
+        moveq   #os_sbyt,d0
+        bsr     console
+        bra.s   prompt_on
 prompt_back
         tst.w   d4
-        beq.s   prompt_draw
+        beq.s   prompt_key
         subq.w  #1,d4
-        bra.s   prompt_draw
+        moveq   #os_dcur,d0
+        bsr     console
+        move.w  d4,d1
+        addq.w  #6,d1
+        move.w  view_rows(a6),d2
+        bsr     set_cursor
+        moveq   #os_clrr,d0
+        bsr     console
+        bra.s   prompt_on
 prompt_cancel
         moveq   #0,d4
 name_done
@@ -644,7 +783,7 @@ mem_done
 ; Apply DATA_USE for relative filenames, using the QLcat convention
 ; for explicit directory-device names. Keep the original name for status.
 resolve_path
-        lea     path_buf(a6),a2
+        movea.l a2,a4
         move.w  (a2),d4
         cmpi.w  #3,d4
         blo.s   default_path
@@ -687,7 +826,7 @@ default_path
         add.w   d2,d0
         cmpi.w  #64,d0
         bhi.s   path_done
-        lea     path_buf(a6),a2
+        movea.l a4,a2
         lea     2(a2,d0.w),a1
         lea     2(a2,d4.w),a3
         move.w  d0,(a2)+
@@ -711,7 +850,13 @@ load_file
         moveq   #os_open,d0
         trap    #2
         tst.l   d0
+        beq.s   load_open
+        cmpi.l  #-7,d0
         bne     load_return
+        st      new_file(a6)
+        moveq   #0,d0
+        rts
+load_open
         movea.l a0,a4
         lea     row_buf(a6),a1
         moveq   #0,d1
@@ -800,51 +945,66 @@ counted
         rts
 
 next_line
-        movea.l doc_base(a6),a0
-        adda.l  d5,a0
-find_break
         cmp.l   doc_size(a6),d5
         bhs.s   next_done
+        bsr.s   byte_at
         addq.l  #1,d5
-        move.b  (a0)+,d0
         cmpi.b  #10,d0
         beq.s   next_done
         cmpi.b  #13,d0
-        bne.s   find_break
-        cmp.l   doc_size(a6),d5
-        bhs.s   next_done
-        cmpi.b  #10,(a0)
+        bne.s   next_line
+        bsr.s   byte_at
+        cmpi.b  #10,d0
         bne.s   next_done
         addq.l  #1,d5
 next_done
         rts
 
-; prev_line accepts a known line start. Skip its preceding separator,
-; then scan backward to the first byte after the next separator.
+; Map a logical byte offset and return zero at end of document.
+byte_at
+        moveq   #0,d0
+        cmp.l   doc_size(a6),d5
+        bhs.s   byte_end
+        bsr.s   map_byte
+        move.b  (a0),d0
+byte_end
+        rts
+map_byte
+        movea.l doc_base(a6),a0
+        adda.l  d5,a0
+        cmp.l   gap_at(a6),d5
+        blo.s   map_done
+        adda.l  gap_size(a6),a0
+map_done
+        rts
+
+; Skip the delimiter immediately preceding this known line start,
+; then scan backward through the preceding line.
 prev_line
         tst.l   d5
         beq.s   prev_done
-        movea.l doc_base(a6),a0
-        adda.l  d5,a0
         subq.l  #1,d5
-        cmpi.b  #10,-(a0)
+        bsr.s   byte_at
+        cmpi.b  #10,d0
         bne.s   prev_scan
         tst.l   d5
         beq.s   prev_done
-        cmpi.b  #13,-1(a0)
-        bne.s   prev_scan
         subq.l  #1,d5
-        subq.l  #1,a0
+        bsr.s   byte_at
+        cmpi.b  #13,d0
+        beq.s   prev_scan
+        addq.l  #1,d5
 prev_scan
         tst.l   d5
         beq.s   prev_done
-        move.b  -(a0),d0
-        cmpi.b  #10,d0
-        beq.s   prev_done
-        cmpi.b  #13,d0
-        beq.s   prev_done
         subq.l  #1,d5
-        bra.s   prev_scan
+        bsr.s   byte_at
+        cmpi.b  #10,d0
+        beq.s   prev_found
+        cmpi.b  #13,d0
+        bne.s   prev_scan
+prev_found
+        addq.l  #1,d5
 prev_done
         rts
 
@@ -865,30 +1025,31 @@ width_done
 seek_column
         move.l  cur_line(a6),d5
         moveq   #0,d6
-        movea.l doc_base(a6),a0
-        adda.l  d5,a0
 seek_more
         move.l  d5,cur_byte(a6)
         move.l  d6,cur_col(a6)
-        cmp.l   doc_size(a6),d5
-        bhs.s   seek_done
-        move.b  (a0)+,d0
-        cmpi.b  #10,d0
-        beq.s   seek_done
-        cmpi.b  #13,d0
+        bsr     byte_at
+        bsr.s   text_byte
         beq.s   seek_done
         bsr     cell_width
         add.l   d1,d6
         cmp.l   d6,d4
         blo.s   seek_done
         addq.l  #1,d5
-        cmp.l   doc_size(a6),d5
-        bhs.s   seek_done
-        cmpi.b  #10,(a0)
-        beq.s   seek_done
-        cmpi.b  #13,(a0)
+        bsr     byte_at
+        bsr.s   text_byte
         bne.s   seek_more
 seek_done
+        rts
+
+; Z set at a line delimiter or logical EOF. NUL is a document byte.
+text_byte
+        cmp.l   doc_size(a6),d5
+        beq.s   text_end
+        cmpi.b  #10,d0
+        beq.s   text_end
+        cmpi.b  #13,d0
+text_end
         rts
 
 line_start
@@ -903,29 +1064,22 @@ left    move.l  cur_col(a6),d4
         beq     key_loop
         subq.l  #1,d4
         subq.l  #1,cur_byte(a6)
-        movea.l doc_base(a6),a0
-        adda.l  cur_byte(a6),a0
-        cmpi.b  #9,(a0)
+        move.l  cur_byte(a6),d5
+        bsr     byte_at
+        cmpi.b  #9,d0
         beq.s   set_column
         move.l  d4,cur_col(a6)
         bra.s   remember_col
 right   move.l  cur_byte(a6),d5
-        addq.l  #1,d5
-        cmp.l   doc_size(a6),d5
-        bhs     key_loop
-        movea.l doc_base(a6),a0
-        adda.l  d5,a0
-        move.b  -1(a0),d0
-        cmpi.b  #13,d0
-        beq     key_loop
-        cmpi.b  #10,d0
-        beq     key_loop
-        cmpi.b  #13,(a0)
-        beq     key_loop
-        cmpi.b  #10,(a0)
+        bsr     byte_at
+        bsr     text_byte
         beq     key_loop
         move.l  cur_col(a6),d6
         bsr     cell_width
+        addq.l  #1,d5
+        bsr     byte_at
+        bsr     text_byte
+        beq     key_loop
         add.l   d1,cur_col(a6)
         move.l  d5,cur_byte(a6)
 remember_col
@@ -953,7 +1107,7 @@ down    move.l  cur_line(a6),d5
         move.l  top_line(a6),d5
         bsr     next_line
         move.l  d5,top_line(a6)
-        move.b  #-1,scroll_dir(a6)
+        move.w  #-1,shift_rows(a6)
         bra.s   step_col
 
 up      move.l  cur_line(a6),d5
@@ -964,7 +1118,7 @@ up      move.l  cur_line(a6),d5
         subq.w  #1,d0
         bpl.s   step_row
         move.l  d5,top_line(a6)
-        move.b  #1,scroll_dir(a6)
+        move.w  #1,shift_rows(a6)
         bra.s   step_col
 step_row
         move.w  d0,cur_row(a6)
@@ -1014,7 +1168,33 @@ walk_done
         rts
 set_top cmp.l   top_line(a6),d5
         beq.s   walk_done
-        move.l  d5,top_line(a6)
+        move.l  d5,d7
+        move.l  top_line(a6),d5
+        moveq   #0,d4
+        cmp.l   d5,d7
+        blo.s   count_up
+count_dn
+        subq.w  #1,d4
+        bsr     next_line
+        cmp.l   d5,d7
+        bhi.s   count_dn
+        bra.s   set_shift
+count_up
+        addq.w  #1,d4
+        bsr     prev_line
+        cmp.l   d5,d7
+        blo.s   count_up
+set_shift
+        move.l  d7,top_line(a6)
+        move.w  d4,d0
+        bpl.s   shift_abs
+        neg.w   d0
+shift_abs
+        cmp.w   view_rows(a6),d0
+        bhs.s   page_full
+        move.w  d4,shift_rows(a6)
+        rts
+page_full
         st      view_dirty(a6)
         rts
 moved   move.l  d5,cur_line(a6)
@@ -1030,18 +1210,42 @@ update_view
         moveq   #0,d6
 find_row
         cmp.l   d5,d4
-        beq.s   row_found
+        beq     row_found
         addq.w  #1,d6
         cmp.w   view_rows(a6),d6
         bhs.s   bottom_at_cursor
         bsr     next_line
         bra.s   find_row
 top_at_cursor
+        clr.w   shift_rows(a6)
+        clr.b   line_dirty(a6)
         move.l  d4,top_line(a6)
         st      view_dirty(a6)
         moveq   #0,d6
         bra.s   row_found
 bottom_at_cursor
+        clr.w   shift_rows(a6)
+        cmpi.b  #2,line_dirty(a6)
+        bne.s   bottom_full
+        move.l  edit_line(a6),d5
+        bsr     next_line
+        cmp.l   d4,d5
+        bne.s   bottom_full
+        move.w  view_rows(a6),d0
+        subq.w  #1,d0
+        cmp.w   edit_row(a6),d0
+        bne.s   bottom_full
+        tst.w   d0
+        beq.s   bottom_full
+        subq.w  #1,edit_row(a6)
+        move.l  top_line(a6),d5
+        bsr     next_line
+        move.l  d5,top_line(a6)
+        move.w  #-1,shift_rows(a6)
+        subq.w  #1,d6
+        bra.s   row_found
+bottom_full
+        clr.b   line_dirty(a6)
         move.l  d4,d5
         subq.w  #1,d6
         move.w  d6,d7
@@ -1069,49 +1273,1300 @@ check_horizontal
 new_left
         move.l  cur_col(a6),d0
 scroll_x
-        clr.b   scroll_dir(a6)
+        clr.w   shift_rows(a6)
+        clr.b   line_dirty(a6)
         move.l  d0,left_col(a6)
         st      view_dirty(a6)
         bra     refresh
 
-; A one-line scroll moves the existing text pixels above the status
-; row, then paints the exposed edge. Jumps and pans repaint the view.
+; Editing commands. Edit positions name the gap insertion point,
+; while cur_byte names a character in command mode.
+edit_command
+        lea     edits(pc),a0
+        moveq   #13,d0
+edit_dispatch
+        cmp.b   (a0),d1
+        beq.s   edit_match
+        addq.l  #4,a0
+        dbra    d0,edit_dispatch
+        bra     key_loop
+edit_match
+        move.w  2(a0),d0
+        jmp     2(a0,d0.w)
+edits   dc.b    'i',0
+        dc.w    insert_at-*
+        dc.b    'I',0
+        dc.w    insert_first-*
+        dc.b    'a',0
+        dc.w    append_at-*
+        dc.b    'A',0
+        dc.w    append_line-*
+        dc.b    'o',0
+        dc.w    open_below-*
+        dc.b    'O',0
+        dc.w    open_above-*
+        dc.b    'R',0
+        dc.w    enter_r-*
+        dc.b    'x',0
+        dc.w    delete_at-*
+        dc.b    'X',0
+        dc.w    delete_back-*
+        dc.b    'D',0
+        dc.w    delete_rest-*
+        dc.b    'J',0
+        dc.w    join_lines-*
+        dc.b    'd',0
+        dc.w    edit_prefix-*
+        dc.b    'Z',0
+        dc.w    edit_prefix-*
+        dc.b    'r',0
+        dc.w    edit_prefix-*
+
+edit_prefix
+        move.b  d1,key_prefix(a6)
+        bra     key_loop
+
+insert_first
+        move.l  cur_line(a6),d5
+        bsr     skip_white
+        bra.s   enter_insert
+append_at
+        move.l  cur_byte(a6),d5
+        bsr     byte_at
+        bsr     text_byte
+        beq.s   enter_insert
+        addq.l  #1,d5
+        bra.s   enter_insert
+append_line
+        move.l  cur_line(a6),d5
+        moveq   #0,d6
+append_scan
+        bsr     byte_at
+        bsr     text_byte
+        beq.s   append_end
+        bsr     cell_width
+        add.l   d1,d6
+        addq.l  #1,d5
+        bra.s   append_scan
+append_end
+        move.l  d5,edit_floor(a6)
+        move.l  d5,edit_pos(a6)
+        move.l  d5,cur_byte(a6)
+        move.l  d6,cur_col(a6)
+        move.l  d6,goal_col(a6)
+        move.b  #1,edit_mode(a6)
+        bra.s   enter_mark
+insert_at
+        move.l  cur_byte(a6),d5
+enter_insert
+        moveq   #1,d0
+        bra.s   enter_mode
+enter_r
+        move.l  cur_byte(a6),d5
+        moveq   #2,d0
+enter_mode
+        move.b  d0,edit_mode(a6)
+        move.l  d5,edit_floor(a6)
+        move.l  d5,edit_pos(a6)
+        bsr     position_edit
+enter_mark
+        move.l  cur_line(a6),d0
+        cmp.l   doc_size(a6),d0
+        bne     mode_status
+        bsr     mark_row
+        bra     mode_status
+
+open_above
+        bsr     prep_edit
+        move.l  cur_line(a6),d5
+        bsr     edit_range
+        bsr     make_eol
+        bra.s   open_apply
+open_below
+        bsr     prep_edit
+        move.l  cur_line(a6),d5
+        bsr     find_eol
+        move.l  d5,d7
+        cmp.l   doc_size(a6),d5
+        beq.s   open_eof
+        bsr     next_line
+        bsr     edit_range
+        bsr     make_eol
+        bra.s   open_apply
+open_eof
+        bsr     edit_range
+        bsr     make_eol
+        tst.l   doc_size(a6)
+        beq.s   open_apply
+        move.l  edit_start(a6),d7
+        add.l   d1,d7
+        lea     edit_data(a6),a0
+        move.b  (a0),(a0,d1.w)
+        cmpi.w  #2,d1
+        bne.s   open_pair
+        move.b  1(a0),3(a0)
+open_pair
+        add.w   d1,edit_len(a6)
+        move.l  d7,edit_pos(a6)
+open_apply
+        bsr     splice
+        tst.l   d0
+        bne     edit_nomem
+        move.l  edit_pos(a6),edit_floor(a6)
+        move.b  #1,edit_mode(a6)
+        bsr     edited
+        bra     mode_status
+
+edit_key
+        cmpi.b  #27,d1
+        beq     leave_insert
+        cmpi.b  #8,d1
+        beq     ins_back
+        cmpi.b  #194,d1
+        beq     ins_back
+        cmpi.b  #10,d1
+        beq.s   insert_eol
+        cmpi.b  #13,d1
+        beq.s   insert_eol
+        bsr     allow_text
+        beq     key_loop
+        bsr     prep_edit
+        move.l  edit_pos(a6),d5
+        bsr     edit_range
+        cmpi.b  #2,edit_mode(a6)
+        bne.s   ins_char
+        bsr     byte_at
+        bsr     text_byte
+        beq.s   ins_char
+        addq.l  #1,edit_end(a6)
+ins_char
+        move.b  d1,edit_data(a6)
+        move.w  #1,edit_len(a6)
+        bra.s   ins_apply
+insert_eol
+        bsr     prep_edit
+        move.l  edit_pos(a6),d5
+        bsr     edit_range
+        bsr     make_eol
+ins_apply
+        bsr     splice
+        tst.l   d0
+        bne     edit_nomem
+        move.l  gap_at(a6),edit_pos(a6)
+        tst.b   mut_lines(a6)
+        beq     edit_paint
+        move.l  doc_size(a6),d0
+        cmp.l   gap_at(a6),d0
+        bne     edit_paint
+        ; Enter at EOF terminates the current row and opens a virtual
+        ; blank row. The other displayed lines retain their pixels.
+        bsr     record_tail
+        move.l  doc_size(a6),cur_line(a6)
+        move.l  doc_size(a6),cur_byte(a6)
+        clr.l   cur_col(a6)
+        clr.l   goal_col(a6)
+        move.w  cur_row(a6),d0
+        addq.w  #1,d0
+        cmp.w   view_rows(a6),d0
+        blo.s   eof_visible
+        move.l  top_line(a6),d5
+        bsr     next_line
+        move.l  d5,top_line(a6)
+        move.w  #-1,shift_rows(a6)
+        bra     check_horizontal
+eof_visible
+        move.w  d0,cur_row(a6)
+        bsr     mark_row
+        bra     check_horizontal
+
+ins_back
+        move.l  edit_pos(a6),d5
+        cmp.l   edit_floor(a6),d5
+        bls     key_loop
+        bsr     prep_edit
+        move.l  d5,edit_end(a6)
+        subq.l  #1,d5
+        bsr     byte_at
+        cmpi.b  #13,d0
+        beq.s   erase_break
+        cmpi.b  #10,d0
+        bne.s   erase_span
+        tst.l   d5
+        beq.s   erase_break
+        subq.l  #1,d5
+        bsr     byte_at
+        cmpi.b  #13,d0
+        beq.s   erase_break
+        addq.l  #1,d5
+erase_break
+        st      mut_lines(a6)
+erase_span
+        move.l  d5,edit_start(a6)
+        bsr     splice
+        move.l  gap_at(a6),edit_pos(a6)
+        bra     edit_paint
+
+leave_insert
+        clr.b   edit_mode(a6)
+        move.l  cur_line(a6),d0
+        cmp.l   doc_size(a6),d0
+        bne.s   leave_real
+        ; This row returns to being an unused row in command mode.
+        moveq   #os_dcur,d0
+        bsr     console
+        moveq   #0,d1
+        move.w  cur_row(a6),d2
+        bsr     set_cursor
+        moveq   #'~',d1
+        moveq   #os_sbyt,d0
+        bsr     console
+leave_real
+        move.l  edit_pos(a6),d5
+        cmp.l   cur_line(a6),d5
+        bls.s   leave_pos
+        subq.l  #1,d5
+leave_pos
+        move.l  d5,edit_pos(a6)
+        bsr     position_edit
+        clr.w   status_len(a6)
+        st      status_dirty(a6)
+        bra     update_view
+
+one_repl
+        cmpi.b  #27,d1
+        beq     key_loop
+        bsr     allow_text
+        beq     key_loop
+        bsr     prep_edit
+        move.l  cur_byte(a6),d5
+        bsr     byte_at
+        bsr     text_byte
+        beq     key_loop
+        cmp.b   d0,d1
+        beq     key_loop
+        bsr     edit_range
+        move.b  d1,edit_data(a6)
+        move.w  #1,edit_len(a6)
+        addq.l  #1,edit_end(a6)
+        bra     apply_edit
+delete_at
+        bsr     prep_edit
+        move.l  cur_byte(a6),d5
+del_char
+        bsr     byte_at
+        bsr     text_byte
+        beq     key_loop
+        bsr     edit_range
+        addq.l  #1,edit_end(a6)
+        bra     apply_edit
+delete_back
+        bsr     prep_edit
+        move.l  cur_byte(a6),d5
+        cmp.l   cur_line(a6),d5
+        bls     key_loop
+        subq.l  #1,d5
+        bra.s   del_char
+delete_rest
+        bsr     prep_edit
+        move.l  cur_byte(a6),d5
+        bsr     edit_range
+        bsr     find_eol
+        cmp.l   edit_start(a6),d5
+        beq     key_loop
+        move.l  d5,edit_end(a6)
+        bra     apply_edit
+del_line
+        bsr     prep_edit
+        move.l  cur_line(a6),d5
+        bsr     edit_range
+        bsr     next_line
+        cmp.l   edit_start(a6),d5
+        beq     key_loop
+        move.l  d5,edit_end(a6)
+        st      mut_lines(a6)
+        bra     apply_edit
+join_lines
+        bsr     prep_edit
+        move.l  cur_line(a6),d5
+        cmp.l   last_line(a6),d5
+        bhs     key_loop
+        bsr     find_eol
+        bsr     edit_range
+        addq.l  #1,d5
+        cmpi.b  #13,d0
+        bne.s   join_space
+        bsr     byte_at
+        cmpi.b  #10,d0
+        bne.s   join_space
+        addq.l  #1,d5
+join_space
+        bsr     skip_white
+        move.l  d5,edit_end(a6)
+        bsr     text_byte
+        beq.s   join_done
+        move.l  edit_start(a6),d5
+        cmp.l   cur_line(a6),d5
+        beq.s   join_done
+        subq.l  #1,d5
+        bsr     byte_at
+        cmpi.b  #32,d0
+        beq.s   join_done
+        cmpi.b  #9,d0
+        beq.s   join_done
+        move.b  #32,edit_data(a6)
+        move.w  #1,edit_len(a6)
+join_done
+        st      mut_lines(a6)
+apply_edit
+        bsr     splice
+        tst.l   d0
+        bne.s   edit_nomem
+        move.l  edit_start(a6),edit_pos(a6)
+edit_paint
+        bsr     edited
+        tst.b   mut_lines(a6)
+        bne     update_view
+        bra     check_horizontal
+edit_nomem
+        lea     mem_msg(pc),a0
+        bra     show_msg
+
+allow_text
+        cmpi.b  #9,d1
+        beq.s   allow_yes
+        cmpi.b  #32,d1
+        blo.s   allow_no
+        ; Stock cursor and function keys occupy the range $C0-$FF.
+        cmpi.b  #192,d1
+        bhs.s   allow_no
+allow_yes
+        moveq   #1,d0
+        rts
+allow_no
+        moveq   #0,d0
+        rts
+
+skip_white
+        bsr     byte_at
+        cmpi.b  #32,d0
+        beq.s   skip_one
+        cmpi.b  #9,d0
+        bne.s   white_end
+skip_one
+        addq.l  #1,d5
+        bra.s   skip_white
+white_end
+        rts
+
+find_eol
+        bsr     byte_at
+        bsr     text_byte
+        beq.s   end_found
+        addq.l  #1,d5
+        bra.s   find_eol
+end_found
+        rts
+detect_eol
+        moveq   #0,d5
+        bsr.s   find_eol
+        move.b  #10,eol_kind(a6)
+        cmpi.b  #13,d0
+        bne.s   detected
+        move.b  #13,eol_kind(a6)
+        addq.l  #1,d5
+        bsr     byte_at
+        cmpi.b  #10,d0
+        bne.s   detected
+        move.b  #2,eol_kind(a6)
+detected
+        rts
+make_eol
+        moveq   #1,d1
+        cmpi.b  #2,eol_kind(a6)
+        beq.s   eol_pair
+        move.l  edit_start(a6),d5
+        cmpi.b  #13,eol_kind(a6)
+        beq.s   eol_before
+        tst.l   d5
+        beq.s   eol_single
+        subq.l  #1,d5
+        bsr     byte_at
+        cmpi.b  #13,d0
+        beq.s   eol_pair
+        bra.s   eol_single
+eol_before
+        bsr     byte_at
+        cmpi.b  #10,d0
+        bne.s   eol_single
+        ; Keep distinct breaks when an inserted CR would meet an LF
+        ; or an inserted LF would immediately follow an existing CR.
+eol_pair
+        move.w  #$0d0a,edit_data(a6)
+        moveq   #2,d1
+        bra.s   eol_ready
+eol_single
+        move.b  eol_kind(a6),edit_data(a6)
+
+eol_ready
+        move.w  d1,edit_len(a6)
+        st      mut_lines(a6)
+        rts
+prep_edit
+        clr.w   edit_len(a6)
+        clr.b   mut_lines(a6)
+        clr.b   single_cell(a6)
+        rts
+edit_range
+        move.l  d5,edit_start(a6)
+        move.l  d5,edit_end(a6)
+        move.l  d5,edit_pos(a6)
+        rts
+
+; A splice removes [edit_start,edit_end) and inserts up to four
+; bytes. Moving the gap alone leaves the document unchanged.
+splice
+        move.l  edit_start(a6),d5
+        bsr     move_gap
+        move.l  edit_end(a6),d7
+        sub.l   edit_start(a6),d7
+        moveq   #0,d6
+        move.w  edit_len(a6),d6
+        move.l  d6,d5
+        sub.l   d7,d5
+        cmp.l   gap_size(a6),d5
+        ble.s   splice_fit
+        bsr     grow_gap
+        tst.l   d0
+        bne.s   splice_return
+splice_fit
+        cmpi.w  #1,d6
+        bne.s   splice_put
+        tst.b   mut_lines(a6)
+        bne.s   splice_put
+        cmpi.b  #9,edit_data(a6)
+        beq.s   splice_put
+        move.l  edit_start(a6),d5
+        bsr     byte_at
+        cmpi.l  #1,d7
+        beq.s   cell_repl
+        tst.l   d7
+        bne.s   splice_put
+        bsr     text_byte
+        bne.s   splice_put
+        bra.s   cell_only
+cell_repl
+        cmpi.b  #9,d0
+        beq.s   splice_put
+cell_only
+        st      single_cell(a6)
+
+splice_put
+        sub.l   d7,doc_size(a6)
+        add.l   d7,gap_size(a6)
+        movea.l doc_base(a6),a0
+        adda.l  gap_at(a6),a0
+        lea     edit_data(a6),a1
+        move.w  d6,d0
+        bra.s   splice_test
+splice_byte
+        move.b  (a1)+,(a0)+
+splice_test
+        dbra    d0,splice_byte
+        add.l   d6,gap_at(a6)
+        add.l   d6,doc_size(a6)
+        sub.l   d6,gap_size(a6)
+        st      modified(a6)
+        moveq   #0,d0
+splice_return
+        rts
+
+move_gap
+        move.l  gap_at(a6),d0
+        move.l  d5,gap_at(a6)
+        tst.l   gap_size(a6)
+        beq.s   gap_done
+        movea.l doc_base(a6),a0
+        adda.l  d0,a0
+        movea.l a0,a1
+        adda.l  gap_size(a6),a1
+        sub.l   d5,d0
+        beq.s   gap_done
+        bpl.s   gap_left
+        neg.l   d0
+gap_right
+        move.b  (a1)+,(a0)+
+        subq.l  #1,d0
+        bne.s   gap_right
+        rts
+gap_left
+        move.b  -(a0),-(a1)
+        subq.l  #1,d0
+        bne.s   gap_left
+gap_done
+        rts
+
+grow_gap
+        movem.l d4-d5/a4,-(a7)
+        move.l  gap_size(a6),d4
+        addi.l  #512,d4
+        add.l   doc_size(a6),d4
+        move.l  d4,d1
+        bsr     alloc_mem
+        tst.l   d0
+        beq.s   grow_copy
+        move.l  d5,d4
+        add.l   doc_size(a6),d4
+        move.l  d4,d1
+        bsr     alloc_mem
+        tst.l   d0
+        bne.s   grow_return
+grow_copy
+        movea.l a0,a4
+        movea.l doc_base(a6),a1
+        move.l  gap_at(a6),d0
+        bsr.s   copy_bytes
+        adda.l  gap_size(a6),a1
+        sub.l   doc_size(a6),d4
+        adda.l  d4,a0
+        move.l  doc_size(a6),d0
+        sub.l   gap_at(a6),d0
+        bsr.s   copy_bytes
+        movea.l doc_base(a6),a0
+        move.l  a4,doc_base(a6)
+        move.l  d4,gap_size(a6)
+        bsr     release_mem
+        moveq   #0,d0
+grow_return
+        movem.l (a7)+,d4-d5/a4
+        rts
+copy_bytes
+        tst.l   d0
+        beq.s   copy_done
+cp_byte
+        move.b  (a1)+,(a0)+
+        subq.l  #1,d0
+        bne.s   cp_byte
+copy_done
+        rts
+
+edited  tst.b   mut_lines(a6)
+        bne     struct_edit
+        move.l  d6,d0
+        sub.l   d7,d0
+        move.l  cur_line(a6),d1
+        move.l  doc_size(a6),d2
+        cmp.l   d2,d1
+        beq     recount_edge
+        sub.l   d0,d2
+        cmp.l   d2,d1
+        beq     recount_edge
+        cmp.l   last_line(a6),d1
+        bhs.s   shift_top
+        add.l   d0,last_line(a6)
+shift_top
+        cmp.l   last_top(a6),d1
+        bhs.s   local_edit
+        add.l   d0,last_top(a6)
+local_edit
+        bsr     dirty_suffix
+        bra     position_edit
+; The virtual EOF row becomes real when its first byte is inserted.
+; Removing its last byte has the reverse effect, even without EOL edits.
+recount_edge
+        tst.l   d0
+        ble.s   count_del
+        bsr     record_tail
+        bra     local_edit
+count_del
+        st      mut_lines(a6)
+        bsr     count_lines
+        tst.b   edit_mode(a6)
+        bne.s   one_row
+        move.l  top_line(a6),d0
+        cmp.l   last_line(a6),d0
+        bls.s   one_row
+        move.l  last_top(a6),top_line(a6)
+        bra     struct_full
+one_row move.b  #2,line_dirty(a6)
+        move.w  cur_row(a6),edit_row(a6)
+        move.l  cur_line(a6),edit_line(a6)
+        bra     position_edit
+
+record_tail
+        move.l  cur_line(a6),last_line(a6)
+        moveq   #0,d1
+        move.w  view_rows(a6),d1
+        cmp.l   line_count(a6),d1
+        bhi.s   eof_count
+        move.l  last_top(a6),d5
+        bsr     next_line
+        move.l  d5,last_top(a6)
+eof_count
+        addq.l  #1,line_count(a6)
+        rts
+
+struct_edit
+        move.l  line_count(a6),d6
+        bsr     count_lines
+        move.l  top_line(a6),d0
+        cmp.l   edit_start(a6),d0
+        bhi.s   edit_above
+        move.w  cur_row(a6),d1
+        addq.w  #1,d1
+        cmp.w   view_rows(a6),d1
+        bhs.s   one_row
+        tst.l   d6
+        beq     one_row
+        move.l  line_count(a6),d0
+        sub.l   d6,d0
+        bne.s   struct_diff
+        ; No line-count change, for example removing a final break.
+        moveq   #3,d0
+        bra.s   struct_local
+struct_diff
+        cmpi.l  #1,d0
+        beq.s   struct_local
+        cmpi.l  #-1,d0
+        bne.s   struct_full
+struct_local
+        move.b  d0,line_dirty(a6)
+        move.w  cur_row(a6),edit_row(a6)
+        move.l  cur_line(a6),d5
+        cmp.l   edit_start(a6),d5
+        bls.s   keep_anchor
+        subq.w  #1,edit_row(a6)
+        move.l  edit_start(a6),d5
+        bsr     locate_line
+keep_anchor
+        move.l  d5,edit_line(a6)
+        bra     position_edit
+edit_above
+        move.l  edit_start(a6),d5
+        bsr     locate_line
+        move.l  d5,top_line(a6)
+        move.l  d5,edit_line(a6)
+        clr.w   edit_row(a6)
+        move.b  #2,line_dirty(a6)
+        bra     position_edit
+struct_full
+        st      view_dirty(a6)
+
+position_edit
+        move.l  edit_pos(a6),d5
+        tst.b   edit_mode(a6)
+        bne.s   pos_line
+        cmp.l   doc_size(a6),d5
+        blo.s   pos_line
+        move.l  last_line(a6),d5
+pos_line
+        bsr     locate_line
+        move.l  d5,cur_line(a6)
+        move.l  edit_pos(a6),d4
+        moveq   #0,d6
+pos_scan
+        cmp.l   d4,d5
+        bhs.s   pos_store
+        bsr     byte_at
+        bsr     text_byte
+        beq.s   pos_end
+        bsr     cell_width
+        add.l   d1,d6
+        addq.l  #1,d5
+        bra.s   pos_scan
+pos_end
+        tst.b   edit_mode(a6)
+        bne.s   pos_store
+        moveq   #-1,d4
+        bsr     seek_column
+        move.l  cur_col(a6),goal_col(a6)
+        rts
+pos_store
+        tst.b   edit_mode(a6)
+        bne.s   pos_keep
+        cmp.l   cur_line(a6),d5
+        beq.s   pos_keep
+        bsr     byte_at
+        bsr     text_byte
+        beq.s   pos_end
+pos_keep
+        move.l  d5,cur_byte(a6)
+        move.l  d6,cur_col(a6)
+        move.l  d6,goal_col(a6)
+        rts
+
+locate_line
+        tst.l   d5
+        beq.s   located
+        subq.l  #1,d5
+        bsr     byte_at
+        cmpi.b  #10,d0
+        beq.s   after_break
+        cmpi.b  #13,d0
+        bne.s   locate_line
+after_break
+        addq.l  #1,d5
+located rts
+
+dirty_suffix
+        move.l  edit_start(a6),d4
+        cmp.l   cur_byte(a6),d4
+        bne.s   scan_sfx
+        move.l  cur_col(a6),d6
+        bra.s   suffix_set
+scan_sfx
+        move.l  cur_line(a6),d5
+        moveq   #0,d6
+suffix_col
+        cmp.l   d4,d5
+        bhs.s   suffix_set
+        bsr     byte_at
+        bsr     cell_width
+        add.l   d1,d6
+        addq.l  #1,d5
+        bra.s   suffix_col
+suffix_set
+        move.l  d6,d0
+        sub.l   left_col(a6),d0
+        bcc.s   sfx_clip
+        moveq   #0,d0
+sfx_clip
+        moveq   #0,d1
+        move.w  view_cols(a6),d1
+        cmp.l   d1,d0
+        bhs.s   suffix_out
+        move.w  d0,part_col(a6)
+        move.b  #1,row_dirty(a6)
+        tst.b   single_cell(a6)
+        beq.s   suffix_out
+        move.b  #2,row_dirty(a6)
+suffix_out
+        rts
+mark_row
+        clr.w   part_col(a6)
+        st      row_dirty(a6)
+        rts
+mode_status
+        lea     insert_msg(pc),a0
+        cmpi.b  #2,edit_mode(a6)
+        bne.s   mode_msg
+        lea     replace_msg(pc),a0
+mode_msg
+        lea     status_buf(a6),a1
+        bsr     append
+        bsr     set_status
+        bra     update_view
+
+save_zz
+        tst.b   modified(a6)
+        beq     quit
+        tst.b   new_file(a6)
+        beq.s   zz_write
+        tst.l   doc_size(a6)
+        beq     quit
+zz_write
+        move.b  #1,save_kind(a6)
+        bra.s   save_current
+write_cmd
+        clr.b   save_kind(a6)
+        subq.w  #1,d4
+        beq.s   save_plain
+        cmpi.b  #'q',1(a0)
+        bne.s   write_name
+        cmpi.w  #1,d4
+        bne     bad_cmd
+        move.b  #1,save_kind(a6)
+        bra.s   save_current
+save_plain
+        bset    #3,save_kind(a6)
+save_current
+        lea     path_buf(a6),a1
+        lea     save_path(a6),a0
+        bsr     copy_name
+        bra.s   write_file
+write_name
+        cmpi.b  #32,1(a0)
+        bne     bad_cmd
+        addq.l  #2,a0
+        subq.w  #1,d4
+skip_name
+        tst.w   d4
+        beq.s   save_plain
+        cmpi.b  #32,(a0)
+        bne.s   name_trim
+        addq.l  #1,a0
+        subq.w  #1,d4
+        bra.s   skip_name
+name_trim
+        cmpi.b  #32,-1(a0,d4.w)
+        bne.s   name_target
+        subq.w  #1,d4
+        bra.s   name_trim
+name_target
+        cmpi.w  #64,d4
+        bhi     bad_cmd
+        lea     save_path(a6),a2
+        move.w  d4,(a2)
+        lea     2(a2),a1
+        subq.w  #1,d4
+write_path
+        move.b  (a0)+,(a1)+
+        dbra    d4,write_path
+        bsr     resolve_path
+        lea     path_buf(a6),a0
+        lea     save_path(a6),a1
+        bsr     same_name
+        beq.s   write_file
+        bset    #1,save_kind(a6)
+
+write_file
+        tst.l   doc_size(a6)
+        bne.s   write_ready
+        btst    #3,save_kind(a6)
+        beq     empty_write
+        tst.b   new_file(a6)
+        beq     empty_write
+write_ready
+        bsr     save_doc
+        tst.l   d0
+        bne     write_err
+        btst    #1,save_kind(a6)
+        bne.s   write_done
+        clr.b   modified(a6)
+        tst.l   doc_size(a6)
+        beq.s   wrote_empty
+        clr.b   new_file(a6)
+        btst    #0,save_kind(a6)
+        bne     quit
+write_done
+        lea     written_msg(pc),a0
+        bra     show_msg
+wrote_empty
+        bsr     initial_status
+        clr.b   new_file(a6)
+        lea     status_buf(a6),a1
+        adda.w  status_len(a6),a1
+        lea     empty_done(pc),a0
+        bsr     append
+        bsr     set_status
+        bra     refresh
+empty_write
+        lea     empty_msg(pc),a0
+        bra     show_msg
+write_err
+        move.l  d0,d7
+        lea     status_buf(a6),a1
+        btst    #4,save_kind(a6)
+        bne.s   bak_error
+        lea     save_msg(pc),a0
+        bsr     append
+        move.l  d7,d0
+        neg.l   d0
+        bsr     decimal
+        bsr     set_status
+        bra     refresh
+bak_error
+        lea     recover_msg(pc),a0
+        bsr     append
+        lea     bak_path(a6),a0
+        move.w  (a0)+,d4
+        bsr.s   emit_name
+        bsr     set_status
+        bra     refresh
+
+copy_name
+        move.w  (a1)+,d4
+        move.w  d4,(a0)+
+        exg     a0,a1
+emit_name
+        subq.w  #1,d4
+        bmi.s   name_rts
+name_byte
+        move.b  (a0)+,(a1)+
+        dbra    d4,name_byte
+name_rts
+        rts
+
+same_name
+        move.w  (a0)+,d4
+        cmp.w   (a1)+,d4
+        bne.s   same_ret
+        subq.w  #1,d4
+name_cmp
+        move.b  (a0)+,d0
+        move.b  (a1)+,d1
+        cmp.b   d1,d0
+        beq.s   name_loop
+        ori.b   #$20,d0
+        ori.b   #$20,d1
+        cmpi.b  #'a',d0
+        blo.s   name_diff
+        cmpi.b  #'z',d0
+        bhi.s   name_diff
+        cmp.b   d1,d0
+        bne.s   same_ret
+name_loop
+        dbra    d4,name_cmp
+        moveq   #0,d0
+same_ret
+        rts
+name_diff
+        moveq   #1,d0
+        rts
+
+; Save a fully written and flushed file before touching the target.
+; Existing files move to a reserved backup name until installation
+; succeeds. Failed rollback leaves the original under that name.
+save_doc
+        bsr     sibling_names
+        tst.l   d0
+        bne     save_return
+        lea     tmp_path(a6),a0
+        moveq   #2,d3
+        bsr     save_open
+        tst.l   d0
+        bne     save_return
+        movea.l a0,a4
+        movea.l doc_base(a6),a1
+        move.l  gap_at(a6),d4
+        bsr     write_span
+        tst.l   d0
+        bne.s   stage_close
+        movea.l doc_base(a6),a1
+        adda.l  gap_at(a6),a1
+        adda.l  gap_size(a6),a1
+        move.l  doc_size(a6),d4
+        sub.l   gap_at(a6),d4
+        bsr     write_span
+        tst.l   d0
+        bne.s   stage_close
+        moveq   #os_flush,d0
+        bsr     file_io
+stage_close
+        bsr     close_saved
+        tst.l   d0
+        bne     drop_temp
+
+        lea     save_path(a6),a0
+        moveq   #0,d3
+        bsr     save_open
+        tst.l   d0
+        beq.s   target_old
+        cmpi.l  #-7,d0
+        beq.s   install
+        bra     drop_temp
+target_old
+        movea.l a0,a4
+        btst    #1,save_kind(a6)
+        bne.s   refuse_old
+        tst.b   new_file(a6)
+        bne.s   refuse_old
+        lea     bak_path(a6),a0
+        moveq   #1,d3
+        bsr     save_open
+        cmpi.l  #-7,d0
+        beq.s   move_old
+        tst.l   d0
+        bne.s   close_old
+        moveq   #os_close,d0
+        trap    #2
+refuse_old
+        moveq   #-8,d0
+close_old
+        bsr     close_saved
+        bra     drop_temp
+move_old
+        bset    #4,save_kind(a6)
+        lea     bak_path(a6),a1
+        moveq   #os_rnam,d0
+        bsr     file_io
+        tst.l   d0
+        bne.s   close_old
+        bset    #2,save_kind(a6)
+        bclr    #4,save_kind(a6)
+        bsr     close_saved
+        tst.l   d0
+        bne.s   rollback
+
+install lea     tmp_path(a6),a0
+        lea     save_path(a6),a3
+        bsr.s   rename_file
+        tst.l   d4
+        bne.s   rollback
+        tst.l   d0
+        bne.s   saved_warn
+        btst    #2,save_kind(a6)
+        beq.s   save_return
+        lea     bak_path(a6),a0
+        bsr.s   delete_file
+        tst.l   d0
+        beq.s   save_return
+saved_warn
+        ; The new file is in place. Retain any original backup if
+        ; channel close or backup removal reports a failure.
+        btst    #2,save_kind(a6)
+        beq.s   save_return
+        bset    #4,save_kind(a6)
+        rts
+
+rollback
+        move.l  d0,d6
+        btst    #2,save_kind(a6)
+        beq.s   save_failure
+        lea     bak_path(a6),a0
+        lea     save_path(a6),a3
+        bsr.s   rename_file
+        tst.l   d0
+        beq.s   save_failure
+        bset    #4,save_kind(a6)
+save_failure
+        move.l  d6,d0
+drop_temp
+        move.l  d0,d6
+        lea     tmp_path(a6),a0
+        bsr.s   delete_file
+        move.l  d6,d0
+save_return
+        rts
+
+rename_file
+        moveq   #0,d3
+        bsr.s   save_open
+        move.l  d0,d4
+        bne.s   save_return
+        movea.l a0,a4
+        movea.l a3,a1
+        moveq   #os_rnam,d0
+        bsr     file_io
+        move.l  d0,d4
+close_saved
+        move.l  d0,d7
+        movea.l a4,a0
+        moveq   #os_close,d0
+        trap    #2
+        tst.l   d7
+        beq.s   close_ret
+        move.l  d7,d0
+close_ret
+        rts
+delete_file
+        moveq   #-1,d1
+        moveq   #os_delet,d0
+        trap    #2
+        rts
+save_open
+        moveq   #-1,d1
+        moveq   #os_open,d0
+        trap    #2
+        rts
+
+write_span
+        tst.l   d4
+        beq.s   span_done
+span_more
+        move.l  d4,d2
+        cmpi.l  #4096,d2
+        bls.s   span_size
+        move.l  #4096,d2
+span_size
+        move.w  d2,d5
+        moveq   #0,d1
+        moveq   #os_smul,d0
+        bsr     file_io
+        tst.l   d0
+        bne.s   span_end
+        cmp.w   d5,d1
+        bne.s   span_short
+        moveq   #0,d0
+        move.w  d5,d0
+        sub.l   d0,d4
+        bne.s   span_more
+span_done
+        moveq   #0,d0
+span_end
+        rts
+span_short
+        moveq   #os_mchg,d0
+        rts
+
+; Use the device root for work files so maximum-length names do not
+; require truncation. Their ID is derived from the current QDOS job.
+sibling_names
+        lea     save_path(a6),a0
+        move.w  (a0),d4
+        cmpi.w  #5,d4
+        blo.s   bad_sibling
+        cmpi.b  #'_',6(a0)
+        bne.s   bad_sibling
+        moveq   #os_inf,d0
+        trap    #1
+        move.l  d1,d5
+        lea     save_path+2(a6),a0
+        lea     tmp_path(a6),a1
+        move.w  #16,(a1)+
+        moveq   #4,d4
+sib_copy
+        move.b  (a0)+,(a1)+
+        dbra    d4,sib_copy
+        move.b  #'q',(a1)+
+        move.b  #'v',(a1)+
+        moveq   #7,d4
+hex_digit
+        rol.l   #4,d5
+        moveq   #15,d0
+        and.b   d5,d0
+        addi.b  #'0',d0
+        cmpi.b  #'9',d0
+        bls.s   hex_emit
+        addq.b  #7,d0
+hex_emit
+        move.b  d0,(a1)+
+        dbra    d4,hex_digit
+        move.b  #'t',(a1)
+        lea     tmp_path(a6),a1
+        lea     bak_path(a6),a0
+        bsr     copy_name
+        move.b  #'b',-1(a1)
+        moveq   #0,d0
+        rts
+bad_sibling
+        moveq   #os_bp,d0
+        rts
+
+; A viewport scroll moves the retained text above the status row.
+; Paint just the newly exposed rows, even for a partial page.
 paint   moveq   #os_dcur,d0
         bsr     console
-        move.b  scroll_dir(a6),d6
-        beq.s   paint_full
-        clr.b   scroll_dir(a6)
+        move.w  shift_rows(a6),d6
+        beq     paint_full
+        clr.w   shift_rows(a6)
+        tst.w   row_pixels(a6)
+        ble     scroll_fail
+        moveq   #0,d1
+        move.w  view_rows(a6),d2
+        bsr     set_cursor
+        tst.l   d0
+        bne     scroll_fail
+        move.w  d6,d1
+        muls    row_pixels(a6),d1
+        moveq   #os_scrt,d0
+        bsr     console
+        tst.l   d0
+        bne.s   scroll_fail
+        move.w  d6,d7
+        moveq   #0,d4
+        move.l  top_line(a6),d5
+        tst.w   d7
+        bpl.s   expose_rows
+        neg.w   d7
+        move.w  view_rows(a6),d4
+        sub.w   d7,d4
+        cmpi.w  #1,d7
+        bne.s   expose_skip
+        cmp.w   cur_row(a6),d4
+        bne.s   expose_skip
+        move.l  cur_line(a6),d5
+        bra.s   expose_rows
+expose_skip
+        move.w  d4,d6
+        beq.s   expose_rows
+skip_ex
+        bsr     next_line
+        subq.w  #1,d6
+        bne.s   skip_ex
+expose_rows
+        exg     d4,d5
+expose_draw
+        movem.l d4-d5/d7,-(a7)
+        bsr     draw_row
+        movem.l (a7)+,d4-d5/d7
+        subq.w  #1,d7
+        beq     paint_full
+        exg     d4,d5
+        bsr     next_line
+        exg     d4,d5
+        addq.w  #1,d5
+        bra.s   expose_draw
+scroll_fail
+        clr.b   line_dirty(a6)
+        st      view_dirty(a6)
+        bra     paint_full
+; Scroll below the edited row to preserve retained lines. The console
+; scrolls to its bottom edge, so refresh the status and (on deletion)
+; the last document row exposed immediately above it.
+paint_lines
+        move.b  line_dirty(a6),d6
+        clr.b   line_dirty(a6)
+        cmpi.b  #3,d6
+        beq.s   draw_struct
+        cmpi.b  #2,d6
+        bne.s   paint_shift
+        move.l  edit_line(a6),d4
+        move.w  edit_row(a6),d5
+        bsr     draw_row
+        bra     paint_status
+paint_shift
         tst.w   row_pixels(a6)
         ble.s   scroll_fail
         moveq   #0,d1
-        move.w  view_rows(a6),d2
+        move.w  edit_row(a6),d2
         bsr     set_cursor
         tst.l   d0
         bne.s   scroll_fail
         move.w  row_pixels(a6),d1
         tst.b   d6
-        bpl.s   scr_apply
+        bpl.s   below_go
         neg.w   d1
-scr_apply
-        moveq   #os_scrt,d0
+below_go
+        moveq   #os_scrb,d0
         bsr     console
         tst.l   d0
         bne.s   scroll_fail
-        move.l  cur_line(a6),d4
-        move.w  cur_row(a6),d5
-        bsr.s   draw_row
-        bra.s   paint_status
-scroll_fail
-        st      view_dirty(a6)
+        st      status_dirty(a6)
+draw_struct
+        clr.b   row_dirty(a6)
+        clr.w   part_col(a6)
+        move.l  edit_line(a6),d4
+        move.w  edit_row(a6),d5
+        move.w  d6,-(a7)
+        bsr     draw_row
+        move.w  (a7)+,d6
+        tst.b   d6
+        bmi.s   redraw_last
+        move.l  edit_line(a6),d5
+        bsr     next_line
+        move.l  d5,d4
+        move.w  edit_row(a6),d5
+        addq.w  #1,d5
+        bsr     draw_row
+        bra     paint_status
+redraw_last
+        move.l  edit_line(a6),d5
+        move.w  view_rows(a6),d6
+        sub.w   edit_row(a6),d6
+        subq.w  #1,d6
+last_row
+        bsr     next_line
+        subq.w  #1,d6
+        bne.s   last_row
+        move.l  d5,d4
+        move.w  view_rows(a6),d5
+        subq.w  #1,d5
+        bsr     draw_row
+        bra     paint_status
+
 paint_full
+        tst.b   line_dirty(a6)
+        bne     paint_lines
         tst.b   view_dirty(a6)
-        beq.s   paint_status
+        beq.s   paint_edit
         clr.b   view_dirty(a6)
+        clr.b   row_dirty(a6)
+        clr.w   part_col(a6)
         move.l  top_line(a6),d4
         moveq   #0,d5
 paint_row
         movem.l d4-d5,-(a7)
-        bsr.s   draw_row
+        bsr     draw_row
         movem.l (a7)+,d4-d5
         exg     d4,d5
         bsr     next_line
@@ -1119,7 +2574,49 @@ paint_row
         addq.w  #1,d5
         cmp.w   view_rows(a6),d5
         blo.s   paint_row
-        bra.s   paint_status
+        bra     paint_status
+
+paint_edit
+        move.b  row_dirty(a6),d6
+        beq     paint_status
+        clr.b   row_dirty(a6)
+        move.l  cur_line(a6),d4
+        move.w  cur_row(a6),d5
+        cmp.l   doc_size(a6),d4
+        blo.s   paint_real
+        tst.b   edit_mode(a6)
+        beq.s   paint_real
+        ; An unused row previously held just its tilde marker.
+        moveq   #0,d1
+        move.w  d5,d2
+        bsr     set_cursor
+        moveq   #' ',d1
+        moveq   #os_sbyt,d0
+        bsr     console
+        bra.s   paint_clean
+paint_real
+        move.w  part_col(a6),d1
+        move.w  d5,d2
+        bsr     set_cursor
+        cmpi.b  #2,d6
+        beq.s   paint_cell
+        moveq   #os_clrr,d0
+        bsr     console
+        cmp.l   doc_size(a6),d4
+        blo.s   paint_suffix
+        bsr     draw_row
+        bra.s   paint_clean
+paint_cell
+        moveq   #0,d1
+        move.b  edit_data(a6),d1
+        moveq   #os_sbyt,d0
+        bsr     console
+        bra.s   paint_clean
+paint_suffix
+        bsr     render_line
+paint_clean
+        clr.w   part_col(a6)
+        bra     paint_status
 
 draw_row
         moveq   #0,d1
@@ -1129,6 +2626,11 @@ draw_row
         bsr     console
         cmp.l   doc_size(a6),d4
         blo     render_line
+        tst.b   edit_mode(a6)
+        beq.s   row_tilde
+        cmp.w   cur_row(a6),d5
+        beq     empty_row
+row_tilde
         moveq   #'~',d1
         moveq   #os_sbyt,d0
         bra     console
@@ -1140,31 +2642,36 @@ paint_cursor
         move.l  cur_col(a6),d1
         sub.l   left_col(a6),d1
         move.w  cur_row(a6),d2
-        tst.b   key_prefix(a6)
-        beq.s   cursor_ready
+        cmpi.b  #':',key_prefix(a6)
+        bne.s   cursor_ready
         move.w  view_rows(a6),d2
         move.w  status_len(a6),d1
+        cmp.w   view_cols(a6),d1
+        blo.s   cursor_ready
+        move.w  view_cols(a6),d1
+        subq.w  #1,d1
 cursor_ready
         bsr     set_cursor
         moveq   #os_ecur,d0
         bra     console
 
 render_line
-        movea.l doc_base(a6),a4
-        adda.l  d4,a4
-        move.l  doc_base(a6),d5
-        add.l   doc_size(a6),d5
+        move.l  d4,d5
         lea     row_buf(a6),a3
         moveq   #0,d6
+        moveq   #0,d7
         move.w  view_cols(a6),d7
+        sub.w   part_col(a6),d7
+        move.l  left_col(a6),d0
+        moveq   #0,d1
+        move.w  part_col(a6),d1
+        add.l   d1,d0
+        movea.l d0,a4
 next_glyph
-        cmpa.l  d5,a4
-        bhs.s   flush_row
-        move.b  (a4)+,d0
-        cmpi.b  #10,d0
+        bsr     byte_at
+        bsr     text_byte
         beq.s   flush_row
-        cmpi.b  #13,d0
-        beq.s   flush_row
+        addq.l  #1,d5
         bsr     cell_width
         move.l  d1,d4
         cmpi.b  #9,d0
@@ -1175,7 +2682,7 @@ printable
         bhs.s   glyph_cell
         moveq   #'.',d0
 glyph_cell
-        cmp.l   left_col(a6),d6
+        cmp.l   a4,d6
         blo.s   advance_cell
         move.b  d0,(a3)+
         subq.w  #1,d7
@@ -1245,6 +2752,12 @@ status_char
         dbra    d1,status_name
         move.b  #34,(a1)+
         move.b  #' ',(a1)+
+        tst.b   new_file(a6)
+        beq.s   show_counts
+        lea     new_msg(pc),a0
+        bsr.s   append
+        bra.s   set_status
+show_counts
         move.l  line_count(a6),d0
         bsr.s   decimal
         lea     lines_msg(pc),a0
@@ -1298,4 +2811,15 @@ bytes_msg dc.b  ' bytes',0
 load_error dc.b 'Cannot open or read file. QDOS error -',0
 prompt_msg dc.b 'File: ',0
 usage_msg dc.b  'Usage: EXEC qlvi;"filename"  QDOS error -',0,0
+new_msg dc.b    '[New File]',0
+unknown_msg dc.b 'Unknown command',0
+changed_msg dc.b 'Unsaved changes. Use :w or :q!',0
+insert_msg dc.b '-- INSERT --',0
+replace_msg dc.b '-- REPLACE --',0
+mem_msg dc.b 'Out of memory',0
+written_msg dc.b 'Written',0
+save_msg dc.b 'Write failed. QDOS error -',0
+empty_msg dc.b 'Empty buffer. File was not written',0
+empty_done dc.b ' 0 bytes, 0 bytes written',0
+recover_msg dc.b 'Original backup may be at ',0
         end
