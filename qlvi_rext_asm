@@ -1,3 +1,7 @@
+; Resident QLvi launcher for Talent/Quanta 2.02, Motorola 68000.
+; Load with LRESPR, or with RESPR, LBYTES and CALL.
+; Job loading and BASIC argument handling follow the QLls extension.
+
 ; SPDX-License-Identifier: BSD-2-Clause
 ;
 ; BSD 2-Clause License
@@ -27,17 +31,10 @@
 ; ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 ; POSSIBILITY OF SUCH DAMAGE.
 
-; Resident QLvi launcher for Talent/Quanta 2.02, Motorola 68000.
-; Load with LRESPR, or with RESPR, LBYTES and CALL.
-; Job loading and BASIC argument handling follow the QLls extension.
-
-vec_init     equ $110
-vec_str    equ $116
 of_nt    equ $18
 of_nl    equ $20
 of_rip      equ $58
 of_jsp      equ -12                 ; relative to job code base
-bad_code      equ -15
 
 ; Temporary heap workspace. The file header follows the filename.
 exec_chan   equ 0
@@ -51,7 +48,7 @@ work_len    equ cmd_head+64
 stack_extra equ path_max+4
 
 init               lea     proc_tab(pc),a1
-        movea.w vec_init,a2
+        movea.w bp_init,a2
         jmp     (a2)
 proc_tab           dc.w    2
 vi_slot            dc.w    vi_cmd-vi_slot
@@ -83,7 +80,7 @@ use_done           rts
 
 ; Fetch a single BASIC string and pop the result from the arithmetic stack.
 ; Return relative text pointer A1 and length D6. BASIC may relocate A6.
-get_str            movea.w vec_str,a2
+get_str            movea.w ca_gtstr,a2
         jsr     (a2)
         tst.l   d0
         bne.s   str_done
@@ -106,7 +103,7 @@ vi_cmd             move.l  a5,d0
         bne     bad_parm
 alloc              move.l  #work_len,d1
         moveq   #-1,d2
-        moveq   #$18,d0             ; MT.ALCHP
+        moveq   #mt_alchp,d0
         movem.l a3/a5,-(a7)
         trap    #1
         movem.l (a7)+,a3/a5
@@ -162,7 +159,7 @@ copy_ch            move.b  0(a6,a1.l),(a2)+
 load_job           lea     exec_name(pc),a0
         moveq   #-1,d1
         moveq   #1,d3               ; shared read
-        moveq   #1,d0               ; IO.OPEN
+        moveq   #io_open,d0
         trap    #2
         tst.l   d0
         bne     cleanup
@@ -170,7 +167,7 @@ load_job           lea     exec_name(pc),a0
         lea     cmd_head(a4),a1
         moveq   #64,d2
         moveq   #-1,d3
-        moveq   #$47,d0             ; IOF.RHDR
+        moveq   #fs_headr,d0
         trap    #3
         tst.l   d0
         bne     cleanup
@@ -185,7 +182,7 @@ load_job           lea     exec_name(pc),a0
         bvs     launchbp
         moveq   #0,d1               ; job owned by main BASIC
         suba.l  a1,a1
-        moveq   #1,d0               ; MT.CJOB
+        moveq   #mt_cjob,d0
         trap    #1
         tst.l   d0
         bne     cleanup
@@ -195,7 +192,7 @@ load_job           lea     exec_name(pc),a0
         movea.l exec_chan(a4),a0
         move.l  cmd_head(a4),d2
         moveq   #-1,d3
-        moveq   #$48,d0             ; IOF.LOAD
+        moveq   #fs_load,d0
         trap    #3
         tst.l   d0
         bne.s   cleanup
@@ -218,7 +215,7 @@ load_job           lea     exec_name(pc),a0
 stack_copy         move.b  (a1)+,(a2)+
         dbra    d1,stack_copy
 close_exec         movea.l exec_chan(a4),a0
-        moveq   #2,d0               ; IO.CLOSE
+        moveq   #io_close,d0
         trap    #2
         tst.l   d0
         bne.s   cleanup
@@ -228,33 +225,33 @@ close_exec         movea.l exec_chan(a4),a0
         move.l  child_id(a4),d1
         moveq   #32,d2
         moveq   #-1,d3
-        moveq   #10,d0              ; MT.ACTIV and wait for completion
+        moveq   #mt_activ,d0        ; wait for completion
         trap    #1
         tst.l   d0
         bne.s   cleanup
         moveq   #-1,d1
         move.l  d1,child_id(a4)
         bra.s   cleanup
-launchbp          moveq   #bad_code,d0
+launchbp          moveq   #err_bp,d0
 cleanup            move.l  d0,d7
         move.l  exec_chan(a4),d0
         tst.w   d0                  ; ignore the channel tag in the high word
         bmi.s   clean_job
         movea.l d0,a0
-        moveq   #2,d0
+        moveq   #io_close,d0
         trap    #2
 clean_job          move.l  child_id(a4),d1
         tst.w   d1
         bmi.s   clean_mem
         moveq   #-1,d3
-        moveq   #5,d0               ; MT.FRJOB
+        moveq   #mt_frjob,d0
         trap    #1
 clean_mem          movea.l a4,a0
-        moveq   #$19,d0             ; MT.RECHP
+        moveq   #mt_rechp,d0
         trap    #1
         move.l  d7,d0
 vi_done            rts
-bad_parm          moveq   #bad_code,d0
+bad_parm          moveq   #err_bp,d0
         rts
 
 exec_name          dc.w    9

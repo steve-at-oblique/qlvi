@@ -1,3 +1,9 @@
+; QLvi Milestone 3. Talent/Quanta, MC68000. SEXEC data space: 1280.
+; The gap divides two spans of original file bytes. Model positions
+; are logical byte offsets independent of the gap position.
+; A6 is job state, A5 is the private console, A4 is the loading channel.
+; Workbench 2.02 distinguishes symbols by their first eight characters.
+
 ; SPDX-License-Identifier: BSD-2-Clause
 ;
 ; BSD 2-Clause License
@@ -27,52 +33,15 @@
 ; ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 ; POSSIBILITY OF SUCH DAMAGE.
 
-; QLvi Milestone 3. Talent/Quanta, MC68000. SEXEC data space: 1280.
-; The gap divides two spans of original file bytes. Model positions
-; are logical byte offsets independent of the gap position.
-; A6 is job state, A5 is the private console, A4 is the loading channel.
-; Workbench 2.02 distinguishes symbols by their first eight characters.
-
-os_inf      equ 0
-os_frjob    equ 5
-os_alchp    equ $18
-os_rechp    equ $19
-os_open     equ 1
-os_close    equ 2
-os_delet    equ 4
-
-os_fbyt    equ 1
-os_fmul    equ 3
-os_sbyt    equ 5
-os_smul    equ 7
-os_pixq    equ $0a
-os_chrq    equ $0b
-os_defw    equ $0d
-os_ecur    equ $0e
-os_dcur    equ $0f
-os_scur    equ $10
-os_scrt    equ $19
-os_scrb    equ $1a
-os_clra    equ $20
-os_clrl    equ $23
-os_clrr    equ $24
-os_spap    equ $27
-os_sstr    equ $28
-os_sink    equ $29
-os_ssiz    equ $2d
-os_rhdr    equ $47
-os_flush   equ $41
+; Extensions and system/channel offsets outside the Workbench labels.
 os_rnam    equ $4a
 os_flim    equ $6c
-os_eof     equ -10
-os_bp      equ -15
-os_mchg    equ -16
 os_datad    equ $b0
 os_chmax    equ $72
 os_chbas    equ $78
 ch_drivr    equ 4
 ch_tag      equ $10
-sd_scrb     equ $32
+sc_base     equ $32
 sd_curf     equ $43
 sd_linel    equ $64
 ql_screen   equ $20000
@@ -211,7 +180,7 @@ zero    clr.l   (a0)+
         lea     con_name(pc),a0
         moveq   #-1,d1
         moveq   #0,d3
-        moveq   #os_open,d0
+        moveq   #io_open,d0
         trap    #2
         tst.l   d0
         bne     remove
@@ -247,7 +216,7 @@ copy_arg
         beq     opened
         lea     load_error(pc),a0
         bra     show_error
-usage   moveq   #os_bp,d0
+usage   moveq   #err_bp,d0
         lea     usage_msg(pc),a0
 show_error
         move.l  d0,d7
@@ -427,11 +396,11 @@ colon_key
         move.w  d4,status_len(a6)
         cmp.w   view_cols(a6),d4
         bhs.s   col_refresh
-        moveq   #os_dcur,d0
+        moveq   #sd_curs,d0
         bsr     console
         lea     status_buf(a6),a0
         move.b  -1(a0,d4.w),d1
-        moveq   #os_sbyt,d0
+        moveq   #io_sbyte,d0
         bsr     console
         bra.s   col_cursor
 colon_bs
@@ -441,15 +410,15 @@ colon_bs
         move.w  d4,status_len(a6)
         cmp.w   view_cols(a6),d4
         bhs.s   col_refresh
-        moveq   #os_dcur,d0
+        moveq   #sd_curs,d0
         bsr     console
         move.w  d4,d1
         move.w  view_rows(a6),d2
         bsr     set_cursor
-        moveq   #os_clrr,d0
+        moveq   #sd_clrrt,d0
         bsr     console
 col_cursor
-        moveq   #os_ecur,d0
+        moveq   #sd_cure,d0
         bsr     console
         bra     key_loop
 col_refresh
@@ -493,10 +462,10 @@ show_msg
         bra     refresh
 
 finish  move.l  d0,d7
-        moveq   #os_dcur,d0
+        moveq   #sd_curs,d0
         bsr     console
         movea.l a5,a0
-        moveq   #os_close,d0
+        moveq   #io_close,d0
         trap    #2
         bsr     restore_screen
         movea.l doc_base(a6),a0
@@ -510,7 +479,7 @@ finish  move.l  d0,d7
         move.l  d7,d0
 remove  move.l  d0,d3
         moveq   #-1,d1
-        moveq   #os_frjob,d0
+        moveq   #mt_frjob,d0
         trap    #1
 
 ; The stock EXEC command cannot supply a parameter string. Prompt in
@@ -532,7 +501,7 @@ prompt_draw
         move.w  #6,status_len(a6)
         bsr     draw_status
 prompt_on
-        moveq   #os_ecur,d0
+        moveq   #sd_cure,d0
         bsr     console
 prompt_key
         bsr     get_key
@@ -604,7 +573,7 @@ erase_count
         bsr.s   name_hide
         move.w  d6,d1
         bsr.s   name_pos
-        moveq   #os_clrr,d0
+        moveq   #sd_clrrt,d0
         bsr     console
         move.w  d6,d7
         bra.s   send_name
@@ -618,14 +587,14 @@ send_name
         beq.s   name_caret
         lea     status_buf+6(a6),a1
         adda.w  d7,a1
-        moveq   #os_smul,d0
+        moveq   #io_sstrg,d0
         bsr     console
 name_caret
         move.w  d6,d1
         bsr.s   name_pos
         bra     prompt_on
 name_hide
-        moveq   #os_dcur,d0
+        moveq   #sd_curs,d0
         bra     console
 name_pos
         addq.w  #6,d1
@@ -644,7 +613,7 @@ name_copy
         move.b  (a1)+,(a0)+
 name_count
         dbra    d4,name_copy
-        moveq   #os_dcur,d0
+        moveq   #sd_curs,d0
         bsr     console
         moveq   #0,d0
 prompt_return
@@ -690,16 +659,16 @@ center  andi.w  #$fffe,d0
         andi.w  #$fffe,4(a1)
         moveq   #7,d1
         moveq   #2,d2
-        moveq   #os_defw,d0
+        moveq   #sd_wdef,d0
         bsr     console
         tst.l   d0
         bne.s   view_return
         moveq   #0,d1
         moveq   #0,d2
-        moveq   #os_ssiz,d0
+        moveq   #sd_setsz,d0
         bsr     console
         lea     geometry(a6),a1
-        moveq   #os_chrq,d0
+        moveq   #sd_chenq,d0
         bsr     console
         tst.l   d0
         bne.s   view_return
@@ -718,7 +687,7 @@ center  andi.w  #$fffe,d0
         tst.l   d0
         bne.s   no_pitch
         lea     geometry(a6),a1
-        moveq   #os_pixq,d0
+        moveq   #sd_pxenq,d0
         bsr     console
         tst.l   d0
         beq.s   have_pitch
@@ -726,18 +695,18 @@ no_pitch
         clr.w   row_pixels(a6)
 have_pitch
         moveq   #0,d1
-        moveq   #os_sstr,d0
+        moveq   #sd_setst,d0
         bsr     console
         moveq   #0,d1
-        moveq   #os_spap,d0
+        moveq   #sd_setpa,d0
         bsr     console
         moveq   #7,d1
-        moveq   #os_sink,d0
+        moveq   #sd_setin,d0
         bsr     console
-        moveq   #os_clra,d0
+        moveq   #sd_clear,d0
         bra     console
 bad_view
-        moveq   #os_bp,d0
+        moveq   #err_bp,d0
 view_return
         rts
 
@@ -745,7 +714,7 @@ view_return
 ; the original screen driver layout before touching its channel data
 ; or display memory. Pointer Environment systems use their own driver.
 save_screen
-        moveq   #os_inf,d0
+        moveq   #mt_inf,d0
         trap    #1
         cmpa.l  #$28000,a0
         bne     snap_skip
@@ -757,7 +726,7 @@ save_screen
         lsl.l   #2,d4
         movea.l os_chbas(a4),a2
         movea.l (a2,d4.l),a0
-        cmpi.l  #ql_screen,sd_scrb(a0)
+        cmpi.l  #ql_screen,sc_base(a0)
         bne     snap_skip
         cmpi.w  #128,sd_linel(a0)
         bne     snap_skip
@@ -783,7 +752,7 @@ suspend_scan
         movea.l d0,a0
         cmp.l   ch_drivr(a0),d6
         bne.s   susp_next
-        cmpi.l  #ql_screen,sd_scrb(a0)
+        cmpi.l  #ql_screen,sc_base(a0)
         bne.s   susp_next
         tst.b   sd_curf(a0)
         beq.s   susp_next
@@ -796,7 +765,7 @@ suspend_scan
         beq.s   susp_next
         move.l  a0,(a3)
         moveq   #0,d3
-        moveq   #os_dcur,d0
+        moveq   #sd_curs,d0
         trap    #3
         tst.l   d0
         bne     snap_ret
@@ -856,7 +825,7 @@ snap_skip
 snap_ret
         rts
 snap_changed
-        moveq   #-3,d0
+        moveq   #err_om,d0
         rts
 save_raw
         bsr     copy_pixels
@@ -903,7 +872,7 @@ lit_done
         rts
 alloc_mem
         moveq   #-1,d2
-        moveq   #os_alchp,d0
+        moveq   #mt_alchp,d0
         trap    #1
         rts
 copy_pixels
@@ -952,7 +921,7 @@ free_snap
 resume_cursor
         movea.l (a3)+,a0
         moveq   #0,d3
-        moveq   #os_ecur,d0
+        moveq   #sd_cure,d0
         trap    #3
 cursor_count
         dbra    d4,resume_cursor
@@ -960,7 +929,7 @@ cursor_count
 release_mem
         cmpa.l  #0,a0
         beq.s   mem_done
-        moveq   #os_rechp,d0
+        moveq   #mt_rechp,d0
         trap    #1
 mem_done
         rts
@@ -1000,7 +969,7 @@ device_digit
         cmpi.b  #9,d0
         bls.s   path_done
 default_path
-        moveq   #os_inf,d0
+        moveq   #mt_inf,d0
         trap    #1
         move.l  os_datad(a0),d0
         beq.s   path_done
@@ -1032,11 +1001,11 @@ load_file
         lea     path_buf(a6),a0
         moveq   #-1,d1
         moveq   #1,d3
-        moveq   #os_open,d0
+        moveq   #io_open,d0
         trap    #2
         tst.l   d0
         beq.s   load_open
-        cmpi.l  #-7,d0
+        cmpi.l  #err_nf,d0
         bne     load_return
         st      new_file(a6)
         moveq   #0,d0
@@ -1046,7 +1015,7 @@ load_open
         lea     row_buf(a6),a1
         moveq   #0,d1
         moveq   #4,d2
-        moveq   #os_rhdr,d0
+        moveq   #fs_headr,d0
         bsr     file_io
         tst.l   d0
         bne     close_input
@@ -1057,7 +1026,7 @@ load_open
         beq.s   check_end
         move.l  d4,d1
         moveq   #-1,d2
-        moveq   #os_alchp,d0
+        moveq   #mt_alchp,d0
         trap    #1
         tst.l   d0
         bne.s   close_input
@@ -1071,11 +1040,11 @@ read_count
         movea.l doc_base(a6),a1
         adda.l  doc_size(a6),a1
         moveq   #0,d1
-        moveq   #os_fmul,d0
+        moveq   #io_fstrg,d0
         bsr     file_io
         tst.l   d0
         beq.s   read_ok
-        cmpi.l  #os_eof,d0
+        cmpi.l  #err_ef,d0
         bne.s   close_input
         andi.l  #$ffff,d1
         add.l   d1,doc_size(a6)
@@ -1087,21 +1056,21 @@ read_ok
         sub.l   d1,d4
         bne.s   read_block
 check_end
-        moveq   #os_fbyt,d0
+        moveq   #io_fbyte,d0
         bsr     file_io
-        cmpi.l  #os_eof,d0
+        cmpi.l  #err_ef,d0
         beq.s   load_ok
         tst.l   d0
         bne.s   close_input
 bad_length
-        moveq   #os_mchg,d0
+        moveq   #err_fe,d0
         bra.s   close_input
 load_ok
         moveq   #0,d0
 close_input
         move.l  d0,d4
         movea.l a4,a0
-        moveq   #os_close,d0
+        moveq   #io_close,d0
         trap    #2
         tst.l   d4
         beq.s   load_return
@@ -2115,13 +2084,13 @@ leave_clean
         cmp.l   doc_size(a6),d0
         bne.s   leave_real
         ; This row returns to being an unused row in command mode.
-        moveq   #os_dcur,d0
+        moveq   #sd_curs,d0
         bsr     console
         moveq   #0,d1
         move.w  cur_row(a6),d2
         bsr     set_cursor
         moveq   #'~',d1
-        moveq   #os_sbyt,d0
+        moveq   #io_sbyte,d0
         bsr     console
 leave_real
         move.l  edit_pos(a6),d5
@@ -2988,7 +2957,7 @@ save_doc
         bsr     write_span
         tst.l   d0
         bne.s   stage_close
-        moveq   #os_flush,d0
+        moveq   #fs_flush,d0
         bsr     file_io
 stage_close
         bsr     close_saved
@@ -3000,7 +2969,7 @@ stage_close
         bsr     save_open
         tst.l   d0
         beq.s   target_old
-        cmpi.l  #-7,d0
+        cmpi.l  #err_nf,d0
         beq.s   install
         bra     drop_temp
 target_old
@@ -3012,14 +2981,14 @@ target_old
         lea     bak_path(a6),a0
         moveq   #1,d3
         bsr     save_open
-        cmpi.l  #-7,d0
+        cmpi.l  #err_nf,d0
         beq.s   move_old
         tst.l   d0
         bne.s   close_old
-        moveq   #os_close,d0
+        moveq   #io_close,d0
         trap    #2
 refuse_old
-        moveq   #-8,d0
+        moveq   #err_ex,d0
 close_old
         bsr     close_saved
         bra     drop_temp
@@ -3090,7 +3059,7 @@ rename_file
 close_saved
         move.l  d0,d7
         movea.l a4,a0
-        moveq   #os_close,d0
+        moveq   #io_close,d0
         trap    #2
         tst.l   d7
         beq.s   close_ret
@@ -3099,12 +3068,12 @@ close_ret
         rts
 delete_file
         moveq   #-1,d1
-        moveq   #os_delet,d0
+        moveq   #io_delet,d0
         trap    #2
         rts
 save_open
         moveq   #-1,d1
-        moveq   #os_open,d0
+        moveq   #io_open,d0
         trap    #2
         rts
 
@@ -3119,7 +3088,7 @@ span_more
 span_size
         move.w  d2,d5
         moveq   #0,d1
-        moveq   #os_smul,d0
+        moveq   #io_sstrg,d0
         bsr     file_io
         tst.l   d0
         bne.s   span_end
@@ -3134,7 +3103,7 @@ span_done
 span_end
         rts
 span_short
-        moveq   #os_mchg,d0
+        moveq   #err_fe,d0
         rts
 
 ; Use the device root for work files so maximum-length names do not
@@ -3146,7 +3115,7 @@ sibling_names
         blo.s   bad_sibling
         cmpi.b  #'_',6(a0)
         bne.s   bad_sibling
-        moveq   #os_inf,d0
+        moveq   #mt_inf,d0
         trap    #1
         move.l  d1,d5
         lea     save_path+2(a6),a0
@@ -3178,7 +3147,7 @@ hex_emit
         moveq   #0,d0
         rts
 bad_sibling
-        moveq   #os_bp,d0
+        moveq   #err_bp,d0
         rts
 
 ; Linewise and characterwise registers use raw file bytes.
@@ -3628,7 +3597,7 @@ replay_stop
 
 ; A viewport scroll moves the retained text above the status row.
 ; Paint just the newly exposed rows, even for a partial page.
-paint   moveq   #os_dcur,d0
+paint   moveq   #sd_curs,d0
         bsr     console
         move.w  shift_rows(a6),d6
         beq     paint_full
@@ -3642,7 +3611,7 @@ paint   moveq   #os_dcur,d0
         bne     scroll_fail
         move.w  d6,d1
         muls    row_pixels(a6),d1
-        moveq   #os_scrt,d0
+        moveq   #sd_scrtp,d0
         bsr     console
         tst.l   d0
         bne.s   scroll_fail
@@ -3710,7 +3679,7 @@ paint_shift
         ext.w   d6
         move.w  d6,d1
         muls    row_pixels(a6),d1
-        moveq   #os_scrb,d0
+        moveq   #sd_scrbt,d0
         bsr     console
         tst.l   d0
         bne     scroll_fail
@@ -3791,7 +3760,7 @@ paint_edit
         move.w  d5,d2
         bsr     set_cursor
         moveq   #' ',d1
-        moveq   #os_sbyt,d0
+        moveq   #io_sbyte,d0
         bsr     console
         bra.s   paint_clean
 paint_real
@@ -3800,7 +3769,7 @@ paint_real
         bsr     set_cursor
         cmpi.b  #2,d6
         beq.s   paint_cell
-        moveq   #os_clrr,d0
+        moveq   #sd_clrrt,d0
         bsr     console
         cmp.l   doc_size(a6),d4
         blo.s   paint_suffix
@@ -3809,7 +3778,7 @@ paint_real
 paint_cell
         moveq   #0,d1
         move.b  edit_data(a6),d1
-        moveq   #os_sbyt,d0
+        moveq   #io_sbyte,d0
         bsr     console
         bra.s   paint_clean
 paint_suffix
@@ -3822,7 +3791,7 @@ draw_row
         moveq   #0,d1
         move.w  d5,d2
         bsr     set_cursor
-        moveq   #os_clrl,d0
+        moveq   #sd_clrln,d0
         bsr     console
         cmp.l   doc_size(a6),d4
         blo     render_line
@@ -3832,7 +3801,7 @@ draw_row
         beq     empty_row
 row_tilde
         moveq   #'~',d1
-        moveq   #os_sbyt,d0
+        moveq   #io_sbyte,d0
         bra     console
 paint_status
         tst.b   status_dirty(a6)
@@ -3852,7 +3821,7 @@ paint_cursor
         subq.w  #1,d1
 cursor_ready
         bsr     set_cursor
-        moveq   #os_ecur,d0
+        moveq   #sd_cure,d0
         bra     console
 
 render_line
@@ -3913,7 +3882,7 @@ draw_status
         moveq   #0,d1
         move.w  view_rows(a6),d2
         bsr.s   set_cursor
-        moveq   #os_clrl,d0
+        moveq   #sd_clrln,d0
         bsr.s   console
         move.w  status_len(a6),d2
         cmp.w   view_cols(a6),d2
@@ -3924,13 +3893,13 @@ status_fits
         beq.s   empty_row
         lea     status_buf(a6),a1
 send_bytes
-        moveq   #os_smul,d0
+        moveq   #io_sstrg,d0
         bra.s   console
 get_key
-        moveq   #os_fbyt,d0
+        moveq   #io_fbyte,d0
         bra.s   console
 set_cursor
-        moveq   #os_scur,d0
+        moveq   #sd_pos,d0
 console movea.l a5,a0
         moveq   #-1,d3
         trap    #3
