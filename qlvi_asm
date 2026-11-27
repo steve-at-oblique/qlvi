@@ -1,0 +1,1301 @@
+; QLvi Milestone 1. Talent/Quanta, MC68000. SEXEC data space: 768.
+; The document is the occupied left span of a gap buffer. There is
+; no right span in the viewer. All positions in the model are offsets.
+; A6 is job state, A5 is the private console, A4 is the loading channel.
+; Workbench 2.02 distinguishes symbols by their first eight characters.
+
+os_inf      equ 0
+os_frjob    equ 5
+os_alchp    equ $18
+os_rechp    equ $19
+os_open     equ 1
+os_close    equ 2
+os_fbyt    equ 1
+os_fmul    equ 3
+os_sbyt    equ 5
+os_smul    equ 7
+os_pixq    equ $0a
+os_chrq    equ $0b
+os_defw    equ $0d
+os_ecur    equ $0e
+os_dcur    equ $0f
+os_scur    equ $10
+os_scrt    equ $19
+os_clra    equ $20
+os_clrl    equ $23
+os_spap    equ $27
+os_sstr    equ $28
+os_sink    equ $29
+os_ssiz    equ $2d
+os_rhdr    equ $47
+os_flim    equ $6c
+os_eof     equ -10
+os_bp      equ -15
+os_mchg    equ -16
+os_datad    equ $b0
+os_chmax    equ $72
+os_chbas    equ $78
+ch_drivr    equ 4
+ch_tag      equ $10
+sd_scrb     equ $32
+sd_curf     equ $43
+sd_linel    equ $64
+ql_screen   equ $20000
+scr_bytes   equ 32768
+scr_end     equ ql_screen+scr_bytes
+
+doc_base    equ 0
+doc_size    equ 4
+file_name   equ 8
+line_count  equ 12
+last_line   equ 16
+cur_line    equ 20
+cur_byte    equ 24
+cur_col     equ 28
+goal_col    equ 32
+top_line    equ 36
+left_col    equ 40
+cur_row     equ 44
+view_cols   equ 46
+view_rows   equ 48
+status_len  equ 50
+status_dirty equ 52
+view_dirty  equ 53
+key_prefix  equ 54
+scroll_dir  equ 55
+geometry    equ 56
+row_pixels  equ geometry+6
+path_buf    equ 64
+status_buf  equ 132
+row_buf     equ 244
+arg_buf     equ 500
+last_top    equ 568
+snap_mem    equ 572
+cur_list    equ 576
+cur_used    equ 580
+snap_kind   equ 582
+state_size  equ 584
+row_chunk   equ 256
+
+start   bra     main
+        dc.w    0,$4afb,4
+        dc.b    'QLvi'
+
+main    movea.l a7,a1
+        lea     0-state_size(a7),a7
+        movea.l a7,a6
+        clr.l   snap_mem(a6)
+        clr.l   cur_list(a6)
+        clr.l   cur_used(a6)
+        movea.l a6,a0
+        moveq   #15,d0
+zero    clr.l   (a0)+
+        dbra    d0,zero
+        moveq   #0,d0
+        move.w  (a1)+,d0
+        lsl.l   #2,d0
+        adda.l  d0,a1
+        move.l  a1,file_name(a6)
+
+        lea     con_name(pc),a0
+        moveq   #-1,d1
+        moveq   #0,d3
+        moveq   #os_open,d0
+        trap    #2
+        tst.l   d0
+        bne     remove
+        movea.l a0,a5
+        bsr     setup_view
+        tst.l   d0
+        bne     finish
+
+        movea.l file_name(a6),a0
+        moveq   #0,d1
+        move.w  (a0),d1
+        bne.s   argument_ready
+        bsr     prompt_name
+        tst.l   d0
+        bne     finish
+        movea.l file_name(a6),a0
+        move.w  (a0),d1
+        beq     finish
+argument_ready
+        addq.l  #2,a0
+        cmpi.w  #64,d1
+        bhi     usage
+        lea     path_buf(a6),a1
+        move.w  d1,(a1)+
+        subq.w  #1,d1
+copy_arg
+        move.b  (a0)+,(a1)+
+        dbra    d1,copy_arg
+        bsr     resolve_path
+        bsr     load_file
+        tst.l   d0
+        beq     opened
+        lea     load_error(pc),a0
+        bra     show_error
+usage   moveq   #os_bp,d0
+        lea     usage_msg(pc),a0
+show_error
+        move.l  d0,d7
+        lea     status_buf(a6),a1
+        bsr     append
+        move.l  d7,d0
+        neg.l   d0
+        bsr     decimal
+        bsr     set_status
+        bsr     draw_status
+        bsr     get_key
+        move.l  d7,d0
+        bra     finish
+
+opened  bsr     index_document
+        move.l  last_line(a6),d5
+        move.w  view_rows(a6),d4
+        subq.w  #1,d4
+        beq.s   have_last_top
+        bsr     walk_up
+have_last_top
+        move.l  d5,last_top(a6)
+        bsr     initial_status
+        st      view_dirty(a6)
+refresh bsr     paint
+key_loop
+        bsr     get_key
+        cmpi.l  #0,d0
+        bne     finish
+        move.b  key_prefix(a6),d0
+        clr.b   key_prefix(a6)
+        cmpi.b  #':',d0
+        beq     colon_key
+        cmpi.b  #'q',d0
+        beq     colon_enter
+        cmpi.b  #'1',d0
+        bne.s   normal
+        cmpi.b  #'G',d1
+        beq     first_line
+normal  cmpi.b  #':',d1
+        beq     colon_start
+        cmpi.b  #'1',d1
+        beq     prefix_one
+        cmpi.b  #'0',d1
+        beq     line_start
+        cmpi.b  #'$',d1
+        beq     line_end
+        cmpi.b  #'G',d1
+        beq     final_line
+        cmpi.b  #'h',d1
+        beq     left
+        cmpi.b  #192,d1
+        beq     left
+        cmpi.b  #'l',d1
+        beq     right
+        cmpi.b  #200,d1
+        beq     right
+        cmpi.b  #'j',d1
+        beq     down
+        cmpi.b  #216,d1
+        beq     down
+        cmpi.b  #'k',d1
+        beq     up
+        cmpi.b  #208,d1
+        beq     up
+        move.w  view_rows(a6),d4
+        cmpi.b  #6,d1
+        beq     forward
+        cmpi.b  #2,d1
+        beq     backward
+        lsr.w   #1,d4
+        bne.s   half
+        moveq   #1,d4
+half    cmpi.b  #4,d1
+        beq     forward
+        cmpi.b  #21,d1
+        beq     backward
+        bra     key_loop
+
+prefix_one
+        move.b  #'1',key_prefix(a6)
+        bra     key_loop
+colon_start
+        move.b  #':',key_prefix(a6)
+        move.b  #':',status_buf(a6)
+        move.w  #1,status_len(a6)
+        st      status_dirty(a6)
+        bra     refresh
+colon_key
+        cmpi.b  #'q',d1
+        bne.s   colon_cancel
+        move.b  #'q',status_buf+1(a6)
+        move.w  #2,status_len(a6)
+        move.b  #'q',key_prefix(a6)
+        st      status_dirty(a6)
+        bra     refresh
+colon_enter
+        cmpi.b  #10,d1
+        beq.s   quit
+        cmpi.b  #13,d1
+        bne.s   colon_cancel
+quit    moveq   #0,d0
+        bra     finish
+colon_cancel
+        clr.w   status_len(a6)
+        st      status_dirty(a6)
+        bra     refresh
+
+finish  move.l  d0,d7
+        moveq   #os_dcur,d0
+        bsr     console
+        movea.l a5,a0
+        moveq   #os_close,d0
+        trap    #2
+        bsr     restore_screen
+        movea.l doc_base(a6),a0
+        bsr     release_mem
+        move.l  d7,d0
+remove  move.l  d0,d3
+        moveq   #-1,d1
+        moveq   #os_frjob,d0
+        trap    #1
+
+; The stock EXEC command cannot supply a parameter string. Prompt in
+; the same status row when no filename arrives on the job stack.
+prompt_name
+        lea     status_buf(a6),a1
+        lea     prompt_msg(pc),a0
+        bsr     append
+        moveq   #0,d4
+        moveq   #0,d5
+        move.w  view_cols(a6),d5
+        subq.w  #7,d5
+        ble.s   name_done
+        cmpi.w  #64,d5
+        bls.s   prompt_draw
+        moveq   #64,d5
+prompt_draw
+        moveq   #os_dcur,d0
+        bsr     console
+        move.w  d4,d0
+        addq.w  #6,d0
+        move.w  d0,status_len(a6)
+        bsr     draw_status
+        moveq   #os_ecur,d0
+        bsr     console
+        bsr     get_key
+        tst.l   d0
+        bne.s   prompt_return
+        cmpi.b  #27,d1
+        beq.s   prompt_cancel
+        cmpi.b  #10,d1
+        beq.s   name_done
+        cmpi.b  #13,d1
+        beq.s   name_done
+        cmpi.b  #8,d1
+        beq.s   prompt_back
+        cmpi.b  #194,d1
+        beq.s   prompt_back
+        cmpi.b  #32,d1
+        blo.s   prompt_draw
+        cmp.w   d5,d4
+        bhs.s   prompt_draw
+        lea     status_buf+6(a6),a0
+        move.b  d1,(a0,d4.w)
+        addq.w  #1,d4
+        bra.s   prompt_draw
+prompt_back
+        tst.w   d4
+        beq.s   prompt_draw
+        subq.w  #1,d4
+        bra.s   prompt_draw
+prompt_cancel
+        moveq   #0,d4
+name_done
+        lea     arg_buf(a6),a0
+        move.l  a0,file_name(a6)
+        move.w  d4,(a0)+
+        lea     status_buf+6(a6),a1
+        bra.s   name_count
+name_copy
+        move.b  (a1)+,(a0)+
+name_count
+        dbra    d4,name_copy
+        moveq   #os_dcur,d0
+        bsr     console
+        moveq   #0,d0
+prompt_return
+        rts
+
+; Screen limits mirror QLbrowser's IOP.FLIM probe. The private console
+; is opened first for this query, then defined once with a two-pixel white border.
+setup_view
+        lea     geometry(a6),a1
+        moveq   #0,d2
+        moveq   #os_flim,d0
+        bsr     console
+        tst.l   d0
+        bne.s   standard
+        tst.w   geometry(a6)
+        ble.s   standard
+        tst.w   geometry+2(a6)
+        bgt.s   size_view
+standard
+        bsr     save_screen
+        tst.l   d0
+        bne     view_return
+        move.l  #$02000100,geometry(a6)
+        clr.l   geometry+4(a6)
+size_view
+        lea     geometry(a6),a1
+        moveq   #0,d0
+        move.w  (a1),d0
+        move.w  d0,d1
+        cmpi.w  #512,d0
+        bls.s   center
+        moveq   #80,d2
+        cmpi.w  #1024,d0
+        bls.s   scale
+        moveq   #70,d2
+scale   mulu    d2,d0
+        divu    #100,d0
+center  andi.w  #$fffe,d0
+        move.w  d0,(a1)
+        sub.w   d0,d1
+        lsr.w   #1,d1
+        add.w   d1,4(a1)
+        andi.w  #$fffe,4(a1)
+        moveq   #7,d1
+        moveq   #2,d2
+        moveq   #os_defw,d0
+        bsr     console
+        tst.l   d0
+        bne.s   view_return
+        moveq   #0,d1
+        moveq   #0,d2
+        moveq   #os_ssiz,d0
+        bsr     console
+        lea     geometry(a6),a1
+        moveq   #os_chrq,d0
+        bsr     console
+        tst.l   d0
+        bne.s   view_return
+        move.w  geometry(a6),d1
+        tst.w   d1
+        beq.s   bad_view
+        move.w  d1,view_cols(a6)
+        move.w  geometry+2(a6),d1
+        subq.w  #1,d1
+        ble.s   bad_view
+        move.w  d1,view_rows(a6)
+        ; The pixel Y position of character row 1 is one line height.
+        moveq   #0,d1
+        moveq   #1,d2
+        bsr     set_cursor
+        tst.l   d0
+        bne.s   no_pitch
+        lea     geometry(a6),a1
+        moveq   #os_pixq,d0
+        bsr     console
+        tst.l   d0
+        beq.s   have_pitch
+no_pitch
+        clr.w   row_pixels(a6)
+have_pitch
+        moveq   #0,d1
+        moveq   #os_sstr,d0
+        bsr     console
+        moveq   #0,d1
+        moveq   #os_spap,d0
+        bsr     console
+        moveq   #7,d1
+        moveq   #os_sink,d0
+        bsr     console
+        moveq   #os_clra,d0
+        bra     console
+bad_view
+        moveq   #os_bp,d0
+view_return
+        rts
+
+; Stock QDOS draws overlapping consoles into one bitmap. Confirm
+; the original screen driver layout before touching its channel data
+; or display memory. Pointer Environment systems use their own driver.
+save_screen
+        moveq   #os_inf,d0
+        trap    #1
+        cmpa.l  #$28000,a0
+        bne     snap_skip
+        cmpi.w  #$d254,(a0)
+        bne     snap_skip
+        movea.l a0,a4
+        moveq   #0,d4
+        move.w  a5,d4
+        lsl.l   #2,d4
+        movea.l os_chbas(a4),a2
+        movea.l (a2,d4.l),a0
+        cmpi.l  #ql_screen,sd_scrb(a0)
+        bne     snap_skip
+        cmpi.w  #128,sd_linel(a0)
+        bne     snap_skip
+        move.l  ch_drivr(a0),d6
+
+        moveq   #0,d5
+        move.w  os_chmax(a4),d5
+        move.l  d5,d1
+        addq.l  #1,d1
+        lsl.l   #2,d1
+        bsr     alloc_mem
+        tst.l   d0
+        bne     snap_ret
+        move.l  a0,cur_list(a6)
+        movea.l a0,a3
+        moveq   #0,d4
+suspend_scan
+        move.l  d4,d1
+        lsl.l   #2,d1
+        movea.l os_chbas(a4),a2
+        move.l  (a2,d1.l),d0
+        ble.s   susp_next
+        movea.l d0,a0
+        cmp.l   ch_drivr(a0),d6
+        bne.s   susp_next
+        cmpi.l  #ql_screen,sd_scrb(a0)
+        bne.s   susp_next
+        tst.b   sd_curf(a0)
+        beq.s   susp_next
+        moveq   #0,d0
+        move.w  ch_tag(a0),d0
+        swap    d0
+        move.w  d4,d0
+        movea.l d0,a0
+        cmpa.l  a5,a0
+        beq.s   susp_next
+        move.l  a0,(a3)
+        moveq   #0,d3
+        moveq   #os_dcur,d0
+        trap    #3
+        tst.l   d0
+        bne     snap_ret
+        addq.l  #4,a3
+        addq.w  #1,cur_used(a6)
+susp_next
+        addq.w  #1,d4
+        cmp.w   d5,d4
+        bls.s   suspend_scan
+
+; Encode runs and literal spans of longwords. Keep a raw snapshot if
+; the packed screen would be larger. Check bounds again when writing
+; in case another job draws between measuring and copying.
+        lea     ql_screen,a1
+        lea     scr_end,a2
+        moveq   #0,d5
+measure
+        bsr     scan_span
+        add.l   d1,d5
+        addq.l  #2,d5
+        cmpa.l  a2,a1
+        blo.s   measure
+        cmpi.l  #scr_bytes,d5
+        blo.s   packed_size
+        move.l  #scr_bytes,d5
+packed_size
+        move.l  d5,d1
+        bsr     alloc_mem
+        tst.l   d0
+        bne.s   snap_ret
+        move.l  a0,snap_mem(a6)
+        lea     ql_screen,a1
+        cmpi.l  #scr_bytes,d5
+        beq.s   save_raw
+
+        lea     scr_end,a2
+        movea.l a0,a4
+        adda.l  d5,a4
+pack_screen
+        bsr     scan_span
+        movea.l a0,a2
+        adda.l  d1,a2
+        addq.l  #2,a2
+        cmpa.l  a4,a2
+        bhi.s   snap_changed
+        move.w  d0,(a0)+
+pack_words
+        move.l  (a3)+,(a0)+
+        subq.l  #4,d1
+        bne.s   pack_words
+        lea     scr_end,a2
+        cmpa.l  a2,a1
+        blo.s   pack_screen
+        move.b  #1,snap_kind(a6)
+snap_skip
+        moveq   #0,d0
+snap_ret
+        rts
+snap_changed
+        moveq   #-3,d0
+        rts
+save_raw
+        bsr     copy_pixels
+        move.b  #2,snap_kind(a6)
+        bra.s   snap_skip
+
+; A1 advances past the span, A3 is its data start. D0 is the signed
+; count (positive repeat, negative literal), D1 the payload size.
+scan_span
+        movea.l a1,a3
+        move.l  (a1)+,d2
+        moveq   #1,d0
+        cmpa.l  a2,a1
+        bhs.s   literals
+        cmp.l   (a1),d2
+        bne.s   literals
+run_words
+        addq.l  #4,a1
+        addq.w  #1,d0
+        cmpa.l  a2,a1
+        bhs.s   run_done
+        cmp.l   (a1),d2
+        beq.s   run_words
+run_done
+        moveq   #4,d1
+        rts
+
+literals
+        cmpa.l  a2,a1
+        bhs.s   lit_done
+        move.l  (a1)+,d2
+        addq.w  #1,d0
+        cmpa.l  a2,a1
+        bhs.s   lit_done
+        cmp.l   (a1),d2
+        bne.s   literals
+        subq.l  #4,a1
+        subq.w  #1,d0
+lit_done
+        moveq   #0,d1
+        move.w  d0,d1
+        lsl.l   #2,d1
+        neg.w   d0
+        rts
+alloc_mem
+        moveq   #-1,d2
+        moveq   #os_alchp,d0
+        trap    #1
+        rts
+copy_pixels
+        move.w  #8191,d4
+one_pixel
+        move.l  (a1)+,(a0)+
+        dbra    d4,one_pixel
+        rts
+
+; Restore after closing the viewer console, then re-enable the
+; cursors on exactly the original tagged channel IDs.
+restore_screen
+        movea.l snap_mem(a6),a1
+        tst.b   snap_kind(a6)
+        beq.s   free_snap
+        lea     ql_screen,a0
+        cmpi.b  #2,snap_kind(a6)
+        bne.s   unpack
+        bsr.s   copy_pixels
+        bra.s   free_snap
+unpack  lea     scr_end,a2
+unpack_span
+        move.w  (a1)+,d1
+        bmi.s   unpk_words
+        move.l  (a1)+,d0
+        subq.w  #1,d1
+unpk_repeat
+        move.l  d0,(a0)+
+        dbra    d1,unpk_repeat
+        bra.s   unpk_next
+unpk_words
+        neg.w   d1
+        subq.w  #1,d1
+unpk_copy
+        move.l  (a1)+,(a0)+
+        dbra    d1,unpk_copy
+unpk_next
+        cmpa.l  a2,a0
+        blo.s   unpack_span
+free_snap
+        movea.l snap_mem(a6),a0
+        bsr.s   release_mem
+        movea.l cur_list(a6),a3
+        move.w  cur_used(a6),d4
+        bra.s   cursor_count
+resume_cursor
+        movea.l (a3)+,a0
+        moveq   #0,d3
+        moveq   #os_ecur,d0
+        trap    #3
+cursor_count
+        dbra    d4,resume_cursor
+        movea.l cur_list(a6),a0
+release_mem
+        cmpa.l  #0,a0
+        beq.s   mem_done
+        moveq   #os_rechp,d0
+        trap    #1
+mem_done
+        rts
+
+; Apply DATA_USE for relative filenames, using the QLcat convention
+; for explicit directory-device names. Keep the original name for status.
+resolve_path
+        lea     path_buf(a6),a2
+        move.w  (a2),d4
+        cmpi.w  #3,d4
+        blo.s   default_path
+        move.b  2(a2),d0
+        ori.b   #$20,d0
+        cmpi.b  #'n',d0
+        bne.s   long_device
+        cmpi.b  #'_',4(a2)
+        bne.s   long_device
+        move.b  3(a2),d0
+        bra.s   device_digit
+long_device
+        cmpi.w  #5,d4
+        blo.s   default_path
+        cmpi.b  #'_',6(a2)
+        bne.s   default_path
+        lea     2(a2),a1
+        moveq   #2,d1
+device_letter
+        move.b  (a1)+,d0
+        ori.b   #$20,d0
+        subi.b  #'a',d0
+        cmpi.b  #25,d0
+        bhi.s   default_path
+        dbra    d1,device_letter
+        move.b  (a1),d0
+device_digit
+        subi.b  #'0',d0
+        cmpi.b  #9,d0
+        bls.s   path_done
+default_path
+        moveq   #os_inf,d0
+        trap    #1
+        move.l  os_datad(a0),d0
+        beq.s   path_done
+        movea.l d0,a0
+        move.w  (a0)+,d2
+        beq.s   path_done
+        move.w  d4,d0
+        add.w   d2,d0
+        cmpi.w  #64,d0
+        bhi.s   path_done
+        lea     path_buf(a6),a2
+        lea     2(a2,d0.w),a1
+        lea     2(a2,d4.w),a3
+        move.w  d0,(a2)+
+        subq.w  #1,d4
+shift_path
+        move.b  -(a3),-(a1)
+        dbra    d4,shift_path
+        subq.w  #1,d2
+copy_prefix
+        move.b  (a0)+,(a2)+
+        dbra    d2,copy_prefix
+path_done
+        rts
+
+; Read the documented file length, then fill a single job-owned block
+; directly with bounded IOB.FMUL requests. Count bytes actually received.
+load_file
+        lea     path_buf(a6),a0
+        moveq   #-1,d1
+        moveq   #1,d3
+        moveq   #os_open,d0
+        trap    #2
+        tst.l   d0
+        bne     load_return
+        movea.l a0,a4
+        lea     row_buf(a6),a1
+        moveq   #0,d1
+        moveq   #4,d2
+        moveq   #os_rhdr,d0
+        bsr     file_io
+        tst.l   d0
+        bne     close_input
+        cmpi.w  #4,d1
+        blo.s   bad_length
+        move.l  row_buf(a6),d4
+        bmi.s   bad_length
+        beq.s   check_end
+        move.l  d4,d1
+        moveq   #-1,d2
+        moveq   #os_alchp,d0
+        trap    #1
+        tst.l   d0
+        bne.s   close_input
+        move.l  a0,doc_base(a6)
+read_block
+        move.l  d4,d2
+        cmpi.l  #4096,d2
+        bls.s   read_count
+        move.l  #4096,d2
+read_count
+        movea.l doc_base(a6),a1
+        adda.l  doc_size(a6),a1
+        moveq   #0,d1
+        moveq   #os_fmul,d0
+        bsr     file_io
+        tst.l   d0
+        beq.s   read_ok
+        cmpi.l  #os_eof,d0
+        bne.s   close_input
+        andi.l  #$ffff,d1
+        add.l   d1,doc_size(a6)
+        bra.s   load_ok
+read_ok
+        andi.l  #$ffff,d1
+        beq.s   bad_length
+        add.l   d1,doc_size(a6)
+        sub.l   d1,d4
+        bne.s   read_block
+check_end
+        moveq   #os_fbyt,d0
+        bsr     file_io
+        cmpi.l  #os_eof,d0
+        beq.s   load_ok
+        tst.l   d0
+        bne.s   close_input
+bad_length
+        moveq   #os_mchg,d0
+        bra.s   close_input
+load_ok
+        moveq   #0,d0
+close_input
+        move.l  d0,d4
+        movea.l a4,a0
+        moveq   #os_close,d0
+        trap    #2
+        tst.l   d4
+        beq.s   load_return
+        move.l  d4,d0
+load_return
+        rts
+file_io
+        movea.l a4,a0
+        moveq   #-1,d3
+        trap    #3
+        rts
+
+; next_line takes a byte offset in D5 and returns the next line or
+; doc_size in D5. A final delimiter terminates the preceding line.
+index_document
+        moveq   #0,d5
+        tst.l   doc_size(a6)
+        beq.s   counted
+index_line
+        move.l  d5,last_line(a6)
+        addq.l  #1,line_count(a6)
+        bsr     next_line
+        cmp.l   doc_size(a6),d5
+        blo.s   index_line
+counted
+        rts
+
+next_line
+        movea.l doc_base(a6),a0
+        adda.l  d5,a0
+find_break
+        cmp.l   doc_size(a6),d5
+        bhs.s   next_done
+        addq.l  #1,d5
+        move.b  (a0)+,d0
+        cmpi.b  #10,d0
+        beq.s   next_done
+        cmpi.b  #13,d0
+        bne.s   find_break
+        cmp.l   doc_size(a6),d5
+        bhs.s   next_done
+        cmpi.b  #10,(a0)
+        bne.s   next_done
+        addq.l  #1,d5
+next_done
+        rts
+
+; prev_line accepts a known line start. Skip its preceding separator,
+; then scan backward to the first byte after the next separator.
+prev_line
+        tst.l   d5
+        beq.s   prev_done
+        movea.l doc_base(a6),a0
+        adda.l  d5,a0
+        subq.l  #1,d5
+        cmpi.b  #10,-(a0)
+        bne.s   prev_scan
+        tst.l   d5
+        beq.s   prev_done
+        cmpi.b  #13,-1(a0)
+        bne.s   prev_scan
+        subq.l  #1,d5
+        subq.l  #1,a0
+prev_scan
+        tst.l   d5
+        beq.s   prev_done
+        move.b  -(a0),d0
+        cmpi.b  #10,d0
+        beq.s   prev_done
+        cmpi.b  #13,d0
+        beq.s   prev_done
+        subq.l  #1,d5
+        bra.s   prev_scan
+prev_done
+        rts
+
+; Width in D1 of byte D0 at visual column D6.
+cell_width
+        moveq   #1,d1
+        cmpi.b  #9,d0
+        bne.s   width_done
+        moveq   #7,d1
+        and.l   d6,d1
+        neg.l   d1
+        addq.l  #8,d1
+width_done
+        rts
+
+; Seek a visual column D4 (or -1 for end) on the current line.
+; The cursor rests at the leading cell of a tab.
+seek_column
+        move.l  cur_line(a6),d5
+        moveq   #0,d6
+        movea.l doc_base(a6),a0
+        adda.l  d5,a0
+seek_more
+        move.l  d5,cur_byte(a6)
+        move.l  d6,cur_col(a6)
+        cmp.l   doc_size(a6),d5
+        bhs.s   seek_done
+        move.b  (a0)+,d0
+        cmpi.b  #10,d0
+        beq.s   seek_done
+        cmpi.b  #13,d0
+        beq.s   seek_done
+        bsr     cell_width
+        add.l   d1,d6
+        cmp.l   d6,d4
+        blo.s   seek_done
+        addq.l  #1,d5
+        cmp.l   doc_size(a6),d5
+        bhs.s   seek_done
+        cmpi.b  #10,(a0)
+        beq.s   seek_done
+        cmpi.b  #13,(a0)
+        bne.s   seek_more
+seek_done
+        rts
+
+line_start
+        moveq   #0,d4
+        bra.s   set_column
+line_end
+        moveq   #-1,d4
+set_column
+        bsr     seek_column
+        bra.s   remember_col
+left    move.l  cur_col(a6),d4
+        beq     key_loop
+        subq.l  #1,d4
+        subq.l  #1,cur_byte(a6)
+        movea.l doc_base(a6),a0
+        adda.l  cur_byte(a6),a0
+        cmpi.b  #9,(a0)
+        beq.s   set_column
+        move.l  d4,cur_col(a6)
+        bra.s   remember_col
+right   move.l  cur_byte(a6),d5
+        addq.l  #1,d5
+        cmp.l   doc_size(a6),d5
+        bhs     key_loop
+        movea.l doc_base(a6),a0
+        adda.l  d5,a0
+        move.b  -1(a0),d0
+        cmpi.b  #13,d0
+        beq     key_loop
+        cmpi.b  #10,d0
+        beq     key_loop
+        cmpi.b  #13,(a0)
+        beq     key_loop
+        cmpi.b  #10,(a0)
+        beq     key_loop
+        move.l  cur_col(a6),d6
+        bsr     cell_width
+        add.l   d1,cur_col(a6)
+        move.l  d5,cur_byte(a6)
+remember_col
+        move.l  cur_col(a6),goal_col(a6)
+        bra     check_horizontal
+
+first_line
+        moveq   #0,d5
+        clr.l   goal_col(a6)
+        bra     moved
+final_line
+        move.l  last_line(a6),d5
+        clr.l   goal_col(a6)
+        bra     moved
+
+down    move.l  cur_line(a6),d5
+        cmp.l   last_line(a6),d5
+        bhs     key_loop
+        bsr     next_line
+        move.l  d5,cur_line(a6)
+        move.w  cur_row(a6),d0
+        addq.w  #1,d0
+        cmp.w   view_rows(a6),d0
+        blo.s   step_row
+        move.l  top_line(a6),d5
+        bsr     next_line
+        move.l  d5,top_line(a6)
+        move.b  #-1,scroll_dir(a6)
+        bra.s   step_col
+
+up      move.l  cur_line(a6),d5
+        beq     key_loop
+        bsr     prev_line
+        move.l  d5,cur_line(a6)
+        move.w  cur_row(a6),d0
+        subq.w  #1,d0
+        bpl.s   step_row
+        move.l  d5,top_line(a6)
+        move.b  #1,scroll_dir(a6)
+        bra.s   step_col
+step_row
+        move.w  d0,cur_row(a6)
+step_col
+        move.l  goal_col(a6),d4
+        bsr     seek_column
+        bra     check_horizontal
+
+forward move.w  d4,d6
+        move.l  top_line(a6),d5
+        bsr.s   walk_down
+        cmp.l   last_top(a6),d5
+        bls.s   page_down
+        move.l  last_top(a6),d5
+page_down
+        bsr.s   set_top
+        move.w  d6,d4
+cursor_down
+        move.l  cur_line(a6),d5
+        bsr.s   walk_down
+        bra     moved
+walk_down
+        cmp.l   last_line(a6),d5
+        bhs.s   walk_done
+        bsr     next_line
+        subq.w  #1,d4
+        bne.s   walk_down
+        rts
+
+backward
+        move.w  d4,d6
+        move.l  top_line(a6),d5
+        bsr.s   walk_up
+        bsr.s   set_top
+        move.w  d6,d4
+cursor_up
+        move.l  cur_line(a6),d5
+        bsr.s   walk_up
+        bra     moved
+walk_up
+        tst.l   d5
+        beq.s   walk_done
+        bsr     prev_line
+        subq.w  #1,d4
+        bne.s   walk_up
+walk_done
+        rts
+set_top cmp.l   top_line(a6),d5
+        beq.s   walk_done
+        move.l  d5,top_line(a6)
+        st      view_dirty(a6)
+        rts
+moved   move.l  d5,cur_line(a6)
+        move.l  goal_col(a6),d4
+        bsr     seek_column
+
+; If moving below the viewport, anchor the cursor on its last row.
+update_view
+        move.l  cur_line(a6),d4
+        move.l  top_line(a6),d5
+        cmp.l   d5,d4
+        blo.s   top_at_cursor
+        moveq   #0,d6
+find_row
+        cmp.l   d5,d4
+        beq.s   row_found
+        addq.w  #1,d6
+        cmp.w   view_rows(a6),d6
+        bhs.s   bottom_at_cursor
+        bsr     next_line
+        bra.s   find_row
+top_at_cursor
+        move.l  d4,top_line(a6)
+        st      view_dirty(a6)
+        moveq   #0,d6
+        bra.s   row_found
+bottom_at_cursor
+        move.l  d4,d5
+        subq.w  #1,d6
+        move.w  d6,d7
+        bra.s   back_count
+back_row
+        bsr     prev_line
+back_count
+        dbra    d7,back_row
+        move.l  d5,top_line(a6)
+        st      view_dirty(a6)
+row_found
+        move.w  d6,cur_row(a6)
+check_horizontal
+        move.l  cur_col(a6),d0
+        sub.l   left_col(a6),d0
+        bcs.s   new_left
+        moveq   #0,d1
+        move.w  view_cols(a6),d1
+        cmp.l   d1,d0
+        blo     refresh
+        move.l  cur_col(a6),d0
+        sub.l   d1,d0
+        addq.l  #1,d0
+        bra.s   scroll_x
+new_left
+        move.l  cur_col(a6),d0
+scroll_x
+        clr.b   scroll_dir(a6)
+        move.l  d0,left_col(a6)
+        st      view_dirty(a6)
+        bra     refresh
+
+; A one-line scroll moves the existing text pixels above the status
+; row, then paints the exposed edge. Jumps and pans repaint the view.
+paint   moveq   #os_dcur,d0
+        bsr     console
+        move.b  scroll_dir(a6),d6
+        beq.s   paint_full
+        clr.b   scroll_dir(a6)
+        tst.w   row_pixels(a6)
+        ble.s   scroll_fail
+        moveq   #0,d1
+        move.w  view_rows(a6),d2
+        bsr     set_cursor
+        tst.l   d0
+        bne.s   scroll_fail
+        move.w  row_pixels(a6),d1
+        tst.b   d6
+        bpl.s   scr_apply
+        neg.w   d1
+scr_apply
+        moveq   #os_scrt,d0
+        bsr     console
+        tst.l   d0
+        bne.s   scroll_fail
+        move.l  cur_line(a6),d4
+        move.w  cur_row(a6),d5
+        bsr.s   draw_row
+        bra.s   paint_status
+scroll_fail
+        st      view_dirty(a6)
+paint_full
+        tst.b   view_dirty(a6)
+        beq.s   paint_status
+        clr.b   view_dirty(a6)
+        move.l  top_line(a6),d4
+        moveq   #0,d5
+paint_row
+        movem.l d4-d5,-(a7)
+        bsr.s   draw_row
+        movem.l (a7)+,d4-d5
+        exg     d4,d5
+        bsr     next_line
+        exg     d4,d5
+        addq.w  #1,d5
+        cmp.w   view_rows(a6),d5
+        blo.s   paint_row
+        bra.s   paint_status
+
+draw_row
+        moveq   #0,d1
+        move.w  d5,d2
+        bsr     set_cursor
+        moveq   #os_clrl,d0
+        bsr     console
+        cmp.l   doc_size(a6),d4
+        blo     render_line
+        moveq   #'~',d1
+        moveq   #os_sbyt,d0
+        bra     console
+paint_status
+        tst.b   status_dirty(a6)
+        beq.s   paint_cursor
+        bsr     draw_status
+paint_cursor
+        move.l  cur_col(a6),d1
+        sub.l   left_col(a6),d1
+        move.w  cur_row(a6),d2
+        tst.b   key_prefix(a6)
+        beq.s   cursor_ready
+        move.w  view_rows(a6),d2
+        move.w  status_len(a6),d1
+cursor_ready
+        bsr     set_cursor
+        moveq   #os_ecur,d0
+        bra     console
+
+render_line
+        movea.l doc_base(a6),a4
+        adda.l  d4,a4
+        move.l  doc_base(a6),d5
+        add.l   doc_size(a6),d5
+        lea     row_buf(a6),a3
+        moveq   #0,d6
+        move.w  view_cols(a6),d7
+next_glyph
+        cmpa.l  d5,a4
+        bhs.s   flush_row
+        move.b  (a4)+,d0
+        cmpi.b  #10,d0
+        beq.s   flush_row
+        cmpi.b  #13,d0
+        beq.s   flush_row
+        bsr     cell_width
+        move.l  d1,d4
+        cmpi.b  #9,d0
+        bne.s   printable
+        moveq   #' ',d0
+printable
+        cmpi.b  #' ',d0
+        bhs.s   glyph_cell
+        moveq   #'.',d0
+glyph_cell
+        cmp.l   left_col(a6),d6
+        blo.s   advance_cell
+        move.b  d0,(a3)+
+        subq.w  #1,d7
+        beq.s   flush_row
+        lea     row_buf+row_chunk(a6),a0
+        cmpa.l  a0,a3
+        bne.s   advance_cell
+        move.l  d0,-(a7)
+        bsr.s   flush_row
+        move.l  (a7)+,d0
+        lea     row_buf(a6),a3
+advance_cell
+        addq.l  #1,d6
+        subq.l  #1,d4
+        bne.s   glyph_cell
+        bra.s   next_glyph
+flush_row
+        lea     row_buf(a6),a1
+        move.l  a3,d2
+        sub.l   a1,d2
+        beq.s   empty_row
+        bra.s   send_bytes
+empty_row
+        rts
+
+draw_status
+        clr.b   status_dirty(a6)
+        moveq   #0,d1
+        move.w  view_rows(a6),d2
+        bsr.s   set_cursor
+        moveq   #os_clrl,d0
+        bsr.s   console
+        move.w  status_len(a6),d2
+        cmp.w   view_cols(a6),d2
+        bls.s   status_fits
+        move.w  view_cols(a6),d2
+status_fits
+        tst.w   d2
+        beq.s   empty_row
+        lea     status_buf(a6),a1
+send_bytes
+        moveq   #os_smul,d0
+        bra.s   console
+get_key
+        moveq   #os_fbyt,d0
+        bra.s   console
+set_cursor
+        moveq   #os_scur,d0
+console movea.l a5,a0
+        moveq   #-1,d3
+        trap    #3
+        rts
+
+initial_status
+        lea     status_buf(a6),a1
+        move.b  #34,(a1)+
+        movea.l file_name(a6),a0
+        move.w  (a0)+,d1
+        subq.w  #1,d1
+status_name
+        move.b  (a0)+,d0
+        cmpi.b  #32,d0
+        bhs.s   status_char
+        moveq   #'.',d0
+status_char
+        move.b  d0,(a1)+
+        dbra    d1,status_name
+        move.b  #34,(a1)+
+        move.b  #' ',(a1)+
+        move.l  line_count(a6),d0
+        bsr.s   decimal
+        lea     lines_msg(pc),a0
+        bsr.s   append
+        move.l  doc_size(a6),d0
+        bsr.s   decimal
+        lea     bytes_msg(pc),a0
+        bsr.s   append
+set_status
+        lea     status_buf(a6),a0
+        sub.l   a0,a1
+        move.w  a1,status_len(a6)
+        st      status_dirty(a6)
+        rts
+
+append  move.b  (a0)+,(a1)+
+        bne.s   append
+        subq.l  #1,a1
+        rts
+
+; Decimal conversion with 32-bit powers of ten.
+decimal lea     powers(pc),a0
+        moveq   #0,d3
+digit   move.l  (a0)+,d2
+        moveq   #'0',d1
+divide  cmp.l   d2,d0
+        blo.s   remainder
+        sub.l   d2,d0
+        addq.b  #1,d1
+        bra.s   divide
+remainder
+        cmpi.b  #'0',d1
+        bne.s   emit_digit
+        tst.b   d3
+        bne.s   emit_digit
+        cmpi.l  #1,d2
+        bne.s   digit
+emit_digit
+        move.b  d1,(a1)+
+        moveq   #1,d3
+        cmpi.l  #1,d2
+        bne.s   digit
+        rts
+
+powers  dc.l    1000000000,100000000,10000000,1000000,100000
+        dc.l    10000,1000,100,10,1
+con_name dc.w   3
+        dc.b    'con',0
+lines_msg dc.b  ' lines, ',0
+bytes_msg dc.b  ' bytes',0
+load_error dc.b 'Cannot open or read file. QDOS error -',0
+prompt_msg dc.b 'File: ',0
+usage_msg dc.b  'Usage: EXEC qlvi;"filename"  QDOS error -',0,0
+        end
