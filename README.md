@@ -36,9 +36,10 @@ Transfer `qlvi_rext` as a raw binary and `qlvi` as a native QDOS executable.
 Load the extension once per boot. On stock QDOS, use:
 
 ```basic
-base=RESPR(638)
+base=RESPR(642)
 LBYTES mdv1_qlvi_rext,base
 CALL base
+QLVI_USE "mdv1_qlvi"
 QLVI mdv1_notes_txt
 ```
 
@@ -46,12 +47,12 @@ With Toolkit II enabled, use `LRESPR` to load and initialize the extension.
 
 ```basic
 LRESPR win1_qlvi_rext
-QLVI_USE "win1_qlvi"
 QLVI win1_notes_txt
 ```
 
 `QLVI_USE` sets the full path of the editor executable. The default is
-`mdv1_qlvi`. The executable, extension, and document can be on different
+`win1_qlvi`. For an executable on another drive, set the full path with
+`QLVI_USE`. The executable, extension, and document can be on different
 devices. Quote filenames containing spaces, as in
 `QLVI "win1_My Notes_txt"`. With no filename, `QLVI` opens the filename
 prompt. You can also pass a SuperBASIC string variable. The editor opens
@@ -168,7 +169,7 @@ Cmd> sbytes mdv1_qlvi_rext <start> <end>
 ```
 
 Use the reported assembly end address for `<end>`. The current build is
-638 bytes. If you change the source and the size changes, use the new size
+642 bytes. If you change the source and the size changes, use the new size
 in the `RESPR` call.
 
 ## License

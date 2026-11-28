@@ -128,7 +128,10 @@ alloc              move.l  #work_len,d1
         beq.s   text_arg
         tst.l   4(a6,a3.l)
         bmi.s   bare
-text_arg           bsr     get_str
+; The string evaluator may use A4 for its own scratch state.
+text_arg           move.l  a4,-(a7)
+        bsr     get_str
+        movea.l (a7)+,a4
         tst.l   d0
         bne     cleanup
         bra.s   copy_arg
@@ -255,7 +258,7 @@ bad_parm          moveq   #err_bp,d0
         rts
 
 exec_name          dc.w    9
-        dc.b    'mdv1_qlvi',0
+        dc.b    'win1_qlvi',0
         dc.w    0,0,0,0,0,0,0,0,0
         dc.w    0,0,0,0,0,0,0,0,0
         dc.w    0,0,0,0,0,0,0,0,0
