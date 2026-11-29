@@ -10,10 +10,8 @@ to larger displays when the operating system reports extended display limits.
 Download the supplied `qlvi` executable from this repository and transfer
 it to your QL. The binary already includes the 30-byte emulator executable
 header, which specifies QDOS file type 1 and 1,280 bytes of dataspace.
-Use a transfer tool or emulator drive that reads this header and restores
-the native executable metadata.
 
-**You do not need to use `SEXEC`** when you transfer the supplied binary this way.
+**You do not need to use `SEXEC`.**
 
 On SMSQ/E or with Toolkit II, run:
 
