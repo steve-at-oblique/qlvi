@@ -5,11 +5,23 @@ It is an independent implementation written in native Motorola 68000 assembly
 for QDOS and SMSQ/E. It runs on a stock 128 KB machine and adapts its window
 to larger displays when the operating system reports extended display limits.
 
-## Install and run
+## Installation
 
-Transfer `qlvi` with a tool that reads the 30-byte QDOS transfer header and
-restores the native executable metadata. The header specifies file type 1
-and 1,280 bytes of dataspace.
+Download the supplied `qlvi` executable from this repository and transfer
+it to your QL. The binary already includes the 30-byte emulator executable
+header, which specifies QDOS file type 1 and 1,280 bytes of dataspace.
+Use a transfer tool or emulator drive that reads this header and restores
+the native executable metadata.
+
+**You do not need to use `SEXEC`** when you transfer the supplied binary this way.
+
+On SMSQ/E or with Toolkit II, run:
+
+```basic
+EXEC_W win1_qlvi; "win1_example_txt"
+```
+
+Replace the device and filenames with those appropriate for your system.
 
 On stock QDOS, run the executable and enter the filename at the `File:` prompt.
 
@@ -19,12 +31,6 @@ EXEC_W mdv1_qlvi
 
 Use Left and Right to move within the filename, Backspace or Ctrl-Left to
 erase, Enter to open it, and Esc to cancel.
-
-On SMSQ/E or with Toolkit II, you can pass the filename directly.
-
-```basic
-EXEC_W win1_qlvi;"win1_notes_txt"
-```
 
 Use a full device-prefixed path, or a relative filename when `DATA_USE`
 is configured. To run QLvi or open a file over SNL, use its device prefix
