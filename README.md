@@ -7,9 +7,10 @@ to larger displays when the operating system reports extended display limits.
 
 ## Installation
 
-Download the supplied `qlvi` executable from this repository and transfer
-it to your QL. The binary already includes the 30-byte emulator executable
-header, which specifies QDOS file type 1 and 1,280 bytes of dataspace.
+Download the [`qlvi` binary](https://raw.githubusercontent.com/steve-at-oblique/qlvi/main/qlvi)
+with your browser on a PC, Mac, or Raspberry Pi. The downloaded file
+already includes the 30-byte emulator executable header. Put the file on
+a drive your QL emulator can access and run it as downloaded.
 
 **You do not need to use `SEXEC`.**
 
