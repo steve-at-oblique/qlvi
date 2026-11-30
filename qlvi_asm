@@ -66,10 +66,12 @@ status_len  equ 50
 status_dirty equ 52
 view_dirty  equ 53
 key_prefix  equ 54
+async_run   equ 55
 geometry    equ 56
 row_pixels  equ geometry+6
 path_buf    equ 64
 status_buf  equ 132
+wg_req      equ status_buf           ; four startup words, then reused for status
 row_buf     equ 244
 arg_buf     equ 500
 last_top    equ 568
@@ -152,7 +154,8 @@ num_topn    equ 1076
 num_redo    equ 1080
 num_new     equ 1082
 find_wrap   equ 1083
-state_size  equ 1084
+win_rect    equ 1084
+state_size  equ 1092
 gutter      equ 11
 redraw_one  equ 126
 redraw_two  equ 127
@@ -191,6 +194,9 @@ zero    clr.l   (a0)+
         lsl.l   #2,d0
         adda.l  d0,a1
         move.l  a1,file_name(a6)
+        bsr     wg_args
+        tst.l   d0
+        bne     remove
 
         lea     con_name(pc),a0
         moveq   #-1,d1
@@ -273,10 +279,17 @@ key_loop
         bsr     replay_key
         tst.l   d0
         bne     finish
+        cmpi.b  #12,d1              ; Ctrl+L
+        beq     redraw
         tst.b   edit_mode(a6)
         beq.s   dispatch
         move.b  d1,input_key(a6)
         bra     edit_key
+redraw  bsr     redraw_win
+        clr.w   shift_rows(a6)
+        st      view_dirty(a6)
+        st      status_dirty(a6)
+        bra     refresh
 dispatch
         move.b  key_prefix(a6),d0
         cmpi.b  #':',d0
@@ -865,6 +878,8 @@ prompt_key
         bsr     get_key
         tst.l   d0
         bne     prompt_return
+        cmpi.b  #12,d1              ; Ctrl+L
+        beq     name_redraw
         cmpi.b  #27,d1
         beq     prompt_cancel
         cmpi.b  #10,d1
@@ -882,9 +897,9 @@ prompt_key
         cmpi.b  #32,d1
         blo.s   prompt_key
         cmpi.b  #192,d1
-        bhs.s   prompt_key
+        bhs     prompt_key
         cmp.w   d5,d4
-        bhs.s   prompt_key
+        bhs     prompt_key
         lea     status_buf+6(a6),a0
         lea     (a0,d4.w),a1
         move.w  d4,d0
@@ -907,7 +922,7 @@ name_left
         bra.s   name_move
 name_right
         cmp.w   d4,d6
-        bhs.s   prompt_key
+        bhs     prompt_key
         addq.w  #1,d6
 name_move
         bsr.s   name_hide
@@ -939,6 +954,11 @@ echo_name
         bsr.s   name_hide
         move.w  d7,d1
         bsr.s   name_pos
+        bra.s   send_name
+name_redraw
+        bsr     redraw_win
+        bsr     draw_status
+        moveq   #0,d7
 send_name
         move.w  d4,d2
         sub.w   d7,d2
@@ -977,9 +997,105 @@ name_count
 prompt_return
         rts
 
+; Consume leading -w/-h/-x/-y options from the counted EXEC string.
+; Leave an argument with no option prefix intact, including embedded spaces.
+wg_args
+        moveq   #-1,d0
+        move.l  d0,wg_req(a6)
+        move.l  d0,wg_req+4(a6)
+        moveq   #0,d7
+        move.w  (a1)+,d7
+        lea     (a1,d7.l),a2
+        movea.l a1,a3
+        ; The asynchronous launcher prefixes its counted string with "-a ".
+        cmpi.w  #3,d7
+        blo.s   wg_next
+        cmpi.b  #'-',(a1)
+        bne.s   wg_next
+        cmpi.b  #'a',1(a1)
+        bne.s   wg_next
+        cmpi.b  #' ',2(a1)
+        bne.s   wg_next
+        st      async_run(a6)
+        addq.l  #3,a1
+wg_next
+        move.l  a2,d0
+        sub.l   a1,d0
+        cmpi.l  #2,d0
+        blo     wg_end
+        cmpi.b  #'-',(a1)
+        bne     wg_end
+        lea     wg_keys(pc),a0
+        moveq   #0,d4
+wg_find
+        cmpi.w  #8,d4
+        beq     wg_end
+        move.b  1(a1),d1
+        cmp.b   (a0)+,d1
+        beq.s   wg_found
+        addq.w  #2,d4
+        bra.s   wg_find
+wg_found
+        cmpi.l  #2,d0
+        beq     bad_view
+        cmpi.b  #' ',2(a1)
+        bne     wg_end
+        addq.l  #2,a1
+        bsr.s   wg_spaces
+        cmpa.l  a2,a1
+        beq     bad_view
+        moveq   #0,d2
+wg_digit
+        moveq   #0,d1
+        move.b  (a1)+,d1
+        subi.b  #'0',d1
+        cmpi.b  #9,d1
+        bhi     bad_view
+        mulu    #10,d2
+        add.l   d1,d2
+        cmpi.l  #32767,d2
+        bhi     bad_view
+        cmpa.l  a2,a1
+        beq.s   wg_value
+        cmpi.b  #' ',(a1)
+        bne.s   wg_digit
+wg_value
+        lea     wg_req(a6),a0
+        move.w  d2,(a0,d4.w)
+        bsr.s   wg_spaces
+        bra     wg_next
+wg_end
+        moveq   #0,d0
+        cmpa.l  a3,a1
+        beq.s   wg_done
+        move.l  a2,d1
+        sub.l   a1,d1
+        cmpi.l  #64,d1
+        bhi     bad_view
+        lea     arg_buf(a6),a0
+        move.l  a0,file_name(a6)
+        move.w  d1,(a0)+
+        bra.s   wg_count
+wg_copy
+        move.b  (a1)+,(a0)+
+wg_count
+        dbra    d1,wg_copy
+        rts
+
+wg_spaces
+        cmpa.l  a2,a1
+        beq.s   wg_done
+        cmpi.b  #' ',(a1)
+        bne.s   wg_done
+        addq.l  #1,a1
+        bra.s   wg_spaces
+wg_done
+        rts
+
 ; Screen limits mirror QLbrowser's IOP.FLIM probe. The private console
 ; is opened first for this query, then defined once with a two-pixel white border.
 setup_view
+        moveq   #0,d7
         lea     geometry(a6),a1
         moveq   #0,d2
         moveq   #os_flim,d0
@@ -991,9 +1107,7 @@ setup_view
         tst.w   geometry+2(a6)
         bgt.s   size_view
 standard
-        bsr     save_screen
-        tst.l   d0
-        bne     view_return
+        moveq   #1,d7
         move.l  #$02000100,geometry(a6)
         clr.l   geometry+4(a6)
 size_view
@@ -1010,15 +1124,73 @@ size_view
 scale   mulu    d2,d0
         divu    #100,d0
 center  andi.w  #$fffe,d0
-        move.w  d0,(a1)
+        lea     wg_req(a6),a2
+        ; With explicit X, fit the automatic width to the remaining span.
+        move.w  4(a2),d2
+        bmi.s   wg_defx
+        move.w  4(a1),d3
+        add.w   d2,d3
+        btst    #0,d3
+        bne     bad_view
+        sub.w   d2,d1
+        bls     bad_view
+        cmp.w   d1,d0
+        bls.s   wg_defx
+        move.w  d1,d0
+        andi.w  #$fffe,d0
+wg_defx
+        tst.w   (a2)
+        bmi.s   wg_width
+        move.w  (a2),d0
+        btst    #0,d0
+        bne     bad_view
+wg_width
         sub.w   d0,d1
+        bcs     bad_view
+        move.w  d0,(a1)
+        tst.w   d2
+        bpl.s   wg_x
         lsr.w   #1,d1
-        add.w   d1,4(a1)
+        move.w  d1,d2
+wg_x
+        add.w   d2,4(a1)
         andi.w  #$fffe,4(a1)
-        moveq   #7,d1
-        moveq   #2,d2
-        moveq   #sd_wdef,d0
-        bsr     console
+
+        move.w  2(a1),d1
+        move.w  6(a2),d2
+        bmi.s   wg_height
+        sub.w   d2,d1
+        bls     bad_view
+        add.w   d2,6(a1)
+wg_height
+        move.w  2(a2),d0
+        bpl.s   wg_chkht
+        move.w  d1,d0
+wg_chkht
+        cmp.w   d1,d0
+        bhi     bad_view
+        move.w  d0,2(a1)
+        move.l  (a2),d1
+        and.l   4(a2),d1
+        addq.l  #1,d1
+        beq.s   wg_snap
+        ; Include the border and leave space for the filename prompt.
+        cmpi.w  #60,(a1)
+        blo     bad_view
+        cmpi.w  #24,d0
+        blo     bad_view
+
+wg_snap
+        tst.b   d7
+        beq.s   wg_define
+        bsr     save_screen
+        tst.l   d0
+        bne     view_return
+wg_define
+        lea     geometry(a6),a1
+        move.l  (a1)+,win_rect(a6)
+        move.l  (a1),win_rect+4(a6)
+        bsr     define_win
         tst.l   d0
         bne.s   view_return
         moveq   #0,d1
@@ -1069,6 +1241,17 @@ bad_view
 view_return
         rts
 
+redraw_win
+        bsr.s   define_win
+        moveq   #sd_clear,d0
+        bra     console
+define_win
+        lea     win_rect(a6),a1
+        moveq   #7,d1
+        moveq   #2,d2
+        moveq   #sd_wdef,d0
+        bra     console
+
 ; Stock QDOS draws overlapping consoles into one bitmap. Confirm
 ; the original screen driver layout before touching its channel data
 ; or display memory. Pointer Environment systems use their own driver.
@@ -1089,6 +1272,8 @@ save_screen
         bne     snap_skip
         cmpi.w  #128,sd_linel(a0)
         bne     snap_skip
+        tst.b   async_run(a6)
+        bne     capture
         move.l  ch_drivr(a0),d6
 
         moveq   #0,d5
@@ -1136,8 +1321,10 @@ susp_next
         bls.s   suspend_scan
 
 ; Encode runs and literal spans of longwords. Keep a raw snapshot if
-; the packed screen would be larger. Check bounds again when writing
-; in case another job draws between measuring and copying.
+; the packed screen would be larger. Retry a few times if another job
+; or a flashing cursor increases the packed size while we capture it.
+capture moveq   #3,d7
+cap_retry
         lea     ql_screen,a1
         lea     scr_end,a2
         moveq   #0,d5
@@ -1184,8 +1371,14 @@ snap_skip
 snap_ret
         rts
 snap_changed
+        dbra    d7,cap_again
         moveq   #err_om,d0
         rts
+cap_again
+        movea.l snap_mem(a6),a0
+        bsr     release_mem
+        clr.l   snap_mem(a6)
+        bra     cap_retry
 save_raw
         bsr     copy_pixels
         move.b  #2,snap_kind(a6)
@@ -4524,6 +4717,7 @@ emit_digit
 
 powers  dc.l    1000000000,100000000,10000000,1000000,100000
         dc.l    10000,1000,100,10,1
+wg_keys dc.b 'whxy'
 con_name dc.w   3
         dc.b    'con',0
 lines_msg dc.b  ' lines, ',0

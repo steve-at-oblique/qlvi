@@ -43,16 +43,20 @@ child_base  equ 8
 cmd_len     equ 12
 cmd_text    equ 14
 path_max    equ 64
-cmd_head    equ cmd_text+path_max
-work_len    equ cmd_head+64
-stack_extra equ path_max+4
+cmd_max     equ 128
+cmd_head    equ cmd_text+cmd_max
+run_async   equ cmd_head+64
+work_len    equ run_async+2
+stack_extra equ cmd_max+8
 
 init               lea     proc_tab(pc),a1
         movea.w bp_init,a2
         jmp     (a2)
-proc_tab           dc.w    2
+proc_tab           dc.w    3
 vi_slot            dc.w    vi_cmd-vi_slot
         dc.b    4,'QLVI',0
+async_slot         dc.w    vi_async-async_slot
+        dc.b    9,'QLVI_EXEC'
 use_slot           dc.w    vi_use-use_slot
         dc.b    8,'QLVI_USE',0
         dc.w    0,0,0
@@ -95,8 +99,11 @@ get_str            movea.w ca_gtstr,a2
         moveq   #0,d0
 str_done           rts
 
-; Zero arguments lets the editor prompt for a filename.
-vi_cmd             move.l  a5,d0
+; Pass the full startup string to the editor. Zero arguments prompts.
+vi_async           moveq   #-1,d7
+        bra.s   vi_launch
+vi_cmd             moveq   #0,d7
+vi_launch          move.l  a5,d0
         sub.l   a3,d0
         beq.s   alloc
         cmpi.l  #8,d0
@@ -104,12 +111,13 @@ vi_cmd             move.l  a5,d0
 alloc              move.l  #work_len,d1
         moveq   #-1,d2
         moveq   #mt_alchp,d0
-        movem.l a3/a5,-(a7)
+        movem.l d7/a3/a5,-(a7)
         trap    #1
-        movem.l (a7)+,a3/a5
+        movem.l (a7)+,d7/a3/a5
         tst.l   d0
         bne     vi_done
         movea.l a0,a4
+        move.b  d7,run_async(a4)
         moveq   #-1,d0
         move.l  d0,exec_chan(a4)
         move.l  d0,child_id(a4)
@@ -150,7 +158,7 @@ bare               moveq   #0,d0
         addq.l  #1,a1
 copy_arg           tst.w   d6
         beq     launchbp
-        cmpi.w  #path_max,d6
+        cmpi.w  #cmd_max,d6
         bhi     launchbp
         move.w  d6,cmd_len(a4)
         lea     cmd_text(a4),a2
@@ -205,13 +213,22 @@ load_job           lea     exec_name(pc),a0
         movea.l of_jsp(a0),a2
         moveq   #0,d1
         move.w  cmd_len(a4),d1
-        move.l  d1,d0
+        tst.b   run_async(a4)
+        beq.s   stack_size
+        addq.l  #3,d1
+stack_size         move.l  d1,d0
         addq.l  #5,d0
         andi.w  #$fffe,d0
         suba.l  d0,a2
         move.l  a2,of_jsp(a0)
         clr.w   (a2)+
         move.w  d1,(a2)+
+        tst.b   run_async(a4)
+        beq.s   stack_arg
+        move.w  #$2d61,(a2)+        ; "-a"
+        move.b  #' ',(a2)+
+        subq.w  #3,d1
+stack_arg          tst.w   d1
         beq.s   close_exec
         lea     cmd_text(a4),a1
         subq.w  #1,d1
@@ -227,8 +244,11 @@ close_exec         movea.l exec_chan(a4),a0
 
         move.l  child_id(a4),d1
         moveq   #32,d2
-        moveq   #-1,d3
-        moveq   #mt_activ,d0        ; wait for completion
+        moveq   #0,d3
+        tst.b   run_async(a4)
+        bne.s   activate
+        moveq   #-1,d3               ; wait for completion
+activate           moveq   #mt_activ,d0
         trap    #1
         tst.l   d0
         bne.s   cleanup

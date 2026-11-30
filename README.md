@@ -41,7 +41,7 @@ Transfer `qlvi_rext` as a raw binary and `qlvi` as a native QDOS executable.
 Load the extension once per boot. On stock QDOS, use:
 
 ```basic
-base=RESPR(642)
+base=RESPR(698)
 LBYTES mdv1_qlvi_rext,base
 CALL base
 QLVI_USE "mdv1_qlvi"
@@ -63,6 +63,44 @@ devices. Quote filenames containing spaces, as in
 prompt. You can also pass a SuperBASIC string variable. The editor opens
 its own console, and SuperBASIC resumes when you exit.
 
+Use `QLVI_EXEC` to keep SuperBASIC running while you edit. It accepts the
+same filename and window options as `QLVI`.
+
+```basic
+QLVI_EXEC "-w 320 -h 180 mdv1_notes_txt"
+```
+
+On stock QDOS, press Ctrl+C to move keyboard focus into QLvi and to cycle
+back to SuperBASIC. If a command such as `DIR` or `LS` draws over the
+editor, switch back and press Ctrl+L to redraw QLvi. When you quit, QLvi
+restores the screen it saved at startup, clearing the temporary listing.
+
+## Set the initial window size and position
+
+Put any of `-w` (width), `-h` (height), `-x` (left), and `-y` (top)
+before the filename in the same command string. The options take
+space-separated decimal pixel values, and the size includes the border.
+
+```basic
+EXEC_W win1_qlvi; "-w 640 -h 480 win1_My Notes_txt"
+QLVI "-x 40 -y 24 -w 320 -h 180 mdv1_notes_txt"
+```
+
+The first example requires a display that fits a 640 × 480 window.
+On stock QDOS, use the resident `QLVI` command to pass options.
+Omit the filename to open the filename prompt in the requested window.
+For a filename that begins with an option token, use a device-prefixed path.
+
+With no options, QLvi uses its usual centered width and full available
+height. An omitted width uses the usual automatic width, reduced if
+necessary to fit to the right of an explicit X offset. An omitted height
+fills the available space below the Y offset. When X or Y is omitted,
+the window is centered horizontally or starts at the top, respectively.
+Offsets are measured from the top left of the available display area.
+An explicit width and the resulting left edge must be even. The window
+must fit within the available area and be at least 60 × 24 pixels.
+Invalid geometry returns QDOS error `-15` (bad parameter).
+
 ## Edit a file
 
 QLvi starts in command mode. Press `i` to insert text and Esc to return to
@@ -80,6 +118,7 @@ document. Long lines scroll horizontally as you move the cursor.
 | `w`, `b`, `e` | Move to the next word, previous word, or end of a word |
 | `1G` or `gg`, `G`, `nG` | Go to the first, last, or numbered line |
 | Ctrl-F / Ctrl-B, Ctrl-D / Ctrl-U | Scroll forward or backward by a full or half page |
+| Ctrl-L | Redraw the editor window |
 | `i`, `I`, `a`, `A` | Insert at the cursor or first nonblank character, or append after the cursor or at the end of the line |
 | `o`, `O` | Open a line below or above and enter insert mode |
 | `r`, `R` | Replace one character or enter replace mode |
@@ -174,7 +213,7 @@ Cmd> sbytes mdv1_qlvi_rext <start> <end>
 ```
 
 Use the reported assembly end address for `<end>`. The current build is
-642 bytes. If you change the source and the size changes, use the new size
+698 bytes. If you change the source and the size changes, use the new size
 in the `RESPR` call.
 
 ## License
