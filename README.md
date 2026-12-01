@@ -196,7 +196,7 @@ emulator for Workbench. Substitute your own device prefix as needed.
 Cmd> heap &16384
 Cmd> asm <start> mdv1_
 Asm> in mdv1_qlvi_asm
-Cmd> sexec mdv1_qlvi <start> <last-word> &1280
+Cmd> sexec mdv1_qlvi <start> <last-word> &1408
 ```
 
 Use the hexadecimal start address reported by `heap`. Subtract two from

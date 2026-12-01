@@ -36,6 +36,14 @@
 ; Extensions and system/channel offsets outside the Workbench labels.
 os_rnam    equ $4a
 os_flim    equ $6c
+os_pinf    equ $70
+os_rptr    equ $71
+pe_jevt    equ $0c                  ; job byte of the pointer event vector
+close_ev   equ 5                    ; SEND_EVENT value 32
+pe_clmsk   equ $20000001            ; job event 32 (bits 31-24) or stroke
+close_rc   equ 1                    ; internal input result, distinct from errors
+os_outl    equ $7a
+os_swdef   equ $7d
 os_datad    equ $b0
 os_chmax    equ $72
 os_chbas    equ $78
@@ -155,7 +163,12 @@ num_redo    equ 1080
 num_new     equ 1082
 find_wrap   equ 1083
 win_rect    equ 1084
-state_size  equ 1092
+pe_mode     equ 1092
+cl_note     equ 1093                ; status row temporarily shows close warning
+pe_read     equ 1094
+pe_def      equ pe_read+24           ; null list pointer, then main window
+pe_keys     equ pe_def+12
+state_size  equ pe_def+24
 gutter      equ 11
 redraw_one  equ 126
 redraw_two  equ 127
@@ -168,6 +181,7 @@ start   bra     main
 main    movea.l a7,a1
         lea     0-state_size(a7),a7
         movea.l a7,a6
+        clr.w   pe_mode(a6)          ; also clear cl_note
         clr.l   find_len(a6)
         clr.w   num_width(a6)
         clr.l   num_redo(a6)
@@ -209,6 +223,10 @@ zero    clr.l   (a0)+
         bsr     setup_view
         tst.l   d0
         bne     finish
+        tst.b   pe_mode(a6)
+        beq.s   main_arg
+        bsr     setup_pe
+main_arg
 
         movea.l file_name(a6),a0
         moveq   #0,d1
@@ -277,14 +295,30 @@ refresh bsr     paint
 key_loop
         clr.b   input_key(a6)
         bsr     replay_key
+        cmpi.l  #close_rc,d0
+        beq.s   close_go
         tst.l   d0
         bne     finish
+        tst.b   cl_note(a6)
+        beq.s   key_send
+        clr.b   cl_note(a6)
+        st      status_dirty(a6)
+        move.l  d1,-(a7)
+        bsr     paint                 ; restore any in-progress command prompt
+        move.l  (a7)+,d1
+key_send
         cmpi.b  #12,d1              ; Ctrl+L
         beq     redraw
         tst.b   edit_mode(a6)
         beq.s   dispatch
         move.b  d1,input_key(a6)
         bra     edit_key
+close_go
+        tst.b   modified(a6)
+        beq     quit
+        st      cl_note(a6)
+        st      status_dirty(a6)
+        bra     refresh
 redraw  bsr     redraw_win
         clr.w   shift_rows(a6)
         st      view_dirty(a6)
@@ -833,6 +867,9 @@ set_char
         bra     check_horizontal
 
 finish  move.l  d0,d7
+        ; SMSQ/E removes the managed console and its job-owned heap together.
+        cmpi.b  #1,pe_mode(a6)
+        beq.s   pe_remove
         moveq   #sd_curs,d0
         bsr     console
         movea.l a5,a0
@@ -847,6 +884,7 @@ finish  move.l  d0,d7
         bsr     release_mem
         movea.l tape_base(a6),a0
         bsr     release_mem
+pe_remove
         move.l  d7,d0
 remove  move.l  d0,d3
         moveq   #-1,d1
@@ -997,7 +1035,7 @@ name_count
 prompt_return
         rts
 
-; Consume leading -w/-h/-x/-y options from the counted EXEC string.
+; Consume leading -p/-w/-h/-x/-y options from the counted EXEC string.
 ; Leave an argument with no option prefix intact, including embedded spaces.
 wg_args
         moveq   #-1,d0
@@ -1025,6 +1063,8 @@ wg_next
         blo     wg_end
         cmpi.b  #'-',(a1)
         bne     wg_end
+        cmpi.b  #'p',1(a1)
+        beq.s   wg_pe
         lea     wg_keys(pc),a0
         moveq   #0,d4
 wg_find
@@ -1035,6 +1075,15 @@ wg_find
         beq.s   wg_found
         addq.w  #2,d4
         bra.s   wg_find
+wg_pe   cmpi.l  #2,d0
+        beq.s   wg_setpe
+        cmpi.b  #' ',2(a1)
+        bne     wg_end
+wg_setpe
+        st      pe_mode(a6)
+        addq.l  #2,a1
+        bsr     wg_spaces
+        bra.s   wg_next
 wg_found
         cmpi.l  #2,d0
         beq     bad_view
@@ -1239,6 +1288,38 @@ have_pitch
 bad_view
         moveq   #err_bp,d0
 view_return
+        rts
+
+; Use a managed primary so the window can keep physical arrows, Space
+; and Return as keystrokes while waiting through Pointer Environment.
+setup_pe
+        moveq   #os_pinf,d0
+        bsr     console
+        tst.l   d0
+        bne.s   pe_fallback
+        lea     win_rect(a6),a1
+        moveq   #0,d1               ; no shadow
+        moveq   #0,d2
+        moveq   #os_outl,d0
+        bsr     console
+        tst.l   d0
+        bne.s   pe_fallback
+        lea     pe_def(a6),a1
+        clr.l   (a1)
+        move.l  win_rect(a6),4(a1)
+        move.l  win_rect+4(a6),8(a1)
+        clr.l   pe_keys(a6)
+        clr.l   16(a1)
+        clr.l   20(a1)
+        move.b  #1,pe_keys(a6)
+        moveq   #os_swdef,d0
+        bsr     console
+        tst.l   d0
+        bne.s   pe_fallback
+        move.b  #1,pe_mode(a6)       ; setup complete, rather than just requested
+        rts
+pe_fallback
+        clr.b   pe_mode(a6)
         rts
 
 redraw_win
@@ -4138,7 +4219,7 @@ dot_count
         bra     new_op
 replay_key
         tst.b   rep_active(a6)
-        beq     get_key
+        beq     edit_wait
         moveq   #0,d1
         move.b  rep_arg(a6),d1
         beq.s   replay_tape
@@ -4162,7 +4243,7 @@ replay_escape
         bra.s   replay_ok
 replay_stop
         clr.b   rep_active(a6)
-        bra     get_key
+        bra     edit_wait
 
 ; A viewport scroll moves the retained text above the status row.
 ; Paint just the newly exposed rows, even for a partial page.
@@ -4558,13 +4639,21 @@ draw_status
         moveq   #sd_clrln,d0
         bsr     console
         move.w  win_cols(a6),d4
+        tst.b   cl_note(a6)
+        bne.s   stat_note
         tst.b   find_show(a6)
         beq.s   stat_text
         tst.b   key_prefix(a6)
         bne.s   stat_text
         bsr.s   stat_find
 stat_text
+        lea     status_buf(a6),a1
         move.w  status_len(a6),d2
+        bra.s   stat_fit
+stat_note
+        lea     changed_msg(pc),a1
+        moveq   #clmsgend-changed_msg-1,d2
+stat_fit
         cmp.w   d4,d2
         bls.s   status_fits
         move.w  d4,d2
@@ -4572,7 +4661,6 @@ status_fits
         move.l  (a7)+,d4
         tst.w   d2
         beq     empty_row
-        lea     status_buf(a6),a1
         bra     send_bytes
 
 ; Keep the saved search visible beside status messages. Reserve room for
@@ -4629,8 +4717,36 @@ send_bytes
         moveq   #io_sstrg,d0
         bra.s   console
 get_key
-        moveq   #io_fbyte,d0
+        tst.b   pe_mode(a6)
+        beq.s   con_key
+        moveq   #1,d2                ; startup prompts wait for strokes only
+        bra.s   pe_key
+con_key moveq   #io_fbyte,d0
         bra.s   console
+edit_wait
+        tst.b   pe_mode(a6)
+        beq.s   con_key
+        move.l  #pe_clmsk,d2
+pe_key  move.l  a1,-(a7)
+pe_wait
+        lea     pe_read(a6),a1
+        clr.b   pe_jevt(a1)
+        moveq   #-1,d1
+        moveq   #os_rptr,d0
+        bsr     console
+        tst.l   d0
+        bne.s   pe_key_end
+        btst    #close_ev,pe_jevt(a1)
+        bne.s   pe_close
+        moveq   #0,d1
+        move.b  pe_read+10(a6),d1
+        beq.s   pe_wait
+        bra.s   pe_key_end
+pe_close
+        moveq   #close_rc,d0
+pe_key_end
+        movea.l (a7)+,a1
+        rts
 set_cursor
         moveq   #sd_pos,d0
 console movea.l a5,a0
@@ -4728,6 +4844,7 @@ usage_msg dc.b  'Usage: EXEC qlvi;"filename"  QDOS error -',0,0
 new_msg dc.b    '[New File]',0
 unknown_msg dc.b 'Unknown command',0
 changed_msg dc.b 'Unsaved changes. Use :w or :q!',0
+clmsgend
 insert_msg dc.b '-- INSERT --',0
 replace_msg dc.b '-- REPLACE --',0
 mem_msg dc.b 'Out of memory',0
