@@ -431,6 +431,15 @@ normal  cmpi.b  #':',d1
         beq     up
         cmpi.b  #208,d1
         beq     up
+        ; SMSQ/E wheel drivers send Alt+Up or Alt+Down.
+        cmpi.b  #1,pe_mode(a6)
+        bne.s   page_keys
+        moveq   #1,d4
+        cmpi.b  #$d1,d1
+        beq     backward
+        cmpi.b  #$d9,d1
+        beq     forward
+page_keys
         move.w  view_rows(a6),d4
         cmpi.b  #6,d1
         beq     forward

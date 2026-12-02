@@ -111,6 +111,10 @@ open an existing file. It also displays `-- INSERT --`, `-- REPLACE --`,
 command input, and status messages. A `~` marks each unused row below the
 document. Long lines scroll horizontally as you move the cursor.
 
+On SMSQ/E, launch QLvi with `-p` to enable Pointer Environment input.
+In command mode, the mouse wheel scrolls one line when the driver sends
+Alt+Up and Alt+Down. QL Text supplies `-p` when it starts QLvi.
+
 | Keys | Action |
 | --- | --- |
 | `h`, `j`, `k`, `l` or arrow keys | Move left, down, up, or right |
