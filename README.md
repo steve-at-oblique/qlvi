@@ -220,6 +220,10 @@ Use the reported assembly end address for `<end>`. The current build is
 698 bytes. If you change the source and the size changes, use the new size
 in the `RESPR` call.
 
-## License
+## Related Projects
 
-QLvi is licensed under the BSD 2-Clause License. See [LICENSE.md](LICENSE.md).
+Interested in more software for the Sinclair QL? Visit my [GitHub profile](https://github.com/steve-at-oblique) for a collection of my other QL projects.
+
+## Copyright
+
+Copyright 2026 Steve Jennen. See [LICENSE](LICENSE) for the BSD 2-Clause license.
