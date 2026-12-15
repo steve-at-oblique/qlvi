@@ -436,11 +436,11 @@ normal  cmpi.b  #':',d1
         ; SMSQ/E wheel drivers send Alt+Up or Alt+Down.
         cmpi.b  #1,pe_mode(a6)
         bne.s   page_keys
-        moveq   #1,d4
+        moveq   #0,d4
         cmpi.b  #$d1,d1
-        beq     backward
+        beq     wheel
         cmpi.b  #$d9,d1
-        beq     forward
+        beq     wheel
 page_keys
         move.w  view_rows(a6),d4
         cmpi.b  #6,d1
@@ -4903,5 +4903,20 @@ of_msg dc.b '/',0
 col_msg dc.b ' col ',0
 set_num dc.b 'set number'
 set_non dc.b 'set nonumber'
-        dc.b 0,0
+        dc.b 0
+
+; Wheel step is one sixth of the text rows, limited to 1..10.
+; D4 was cleared before decoding the wheel direction.
+wheel   move.w  view_rows(a6),d4
+        divu    #6,d4
+        tst.w   d4
+        bne.s   wh_limit
+        moveq   #1,d4
+wh_limit
+        cmpi.w  #10,d4
+        bls.s   wh_move
+        moveq   #10,d4
+wh_move cmpi.b  #$d1,d1
+        beq     backward
+        bra     forward
         end

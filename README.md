@@ -5,7 +5,8 @@ It is an independent implementation written in native Motorola 68000 assembly
 for QDOS and SMSQ/E. It runs on a stock 128 KB machine and adapts its window
 to larger displays when the operating system reports extended display limits.
 
-QLvi 1.2.1 uses a green window border and white text on a black background.
+QLvi 1.2.2 adjusts mouse wheel scrolling to the height of the editor window.
+The window has a green border and white text on a black background.
 The status line shows errors and warnings in red, including failed searches
 and attempts to quit with unsaved changes. Prompts and file information
 remain white.
@@ -117,8 +118,10 @@ command input, and status messages. A `~` marks each unused row below the
 document. Long lines scroll horizontally as you move the cursor.
 
 On SMSQ/E, launch QLvi with `-p` to enable Pointer Environment input.
-In command mode, the mouse wheel scrolls one line when the driver sends
-Alt+Up and Alt+Down. QL Text supplies `-p` when it starts QLvi.
+In command mode, each wheel step scrolls one sixth of the visible text rows,
+rounded down to a minimum of 1 line and a maximum of 10. The status row
+is excluded. The wheel driver must send Alt+Up and Alt+Down. QL Text
+supplies `-p` when it starts QLvi.
 
 | Keys | Action |
 | --- | --- |
