@@ -5,6 +5,11 @@ It is an independent implementation written in native Motorola 68000 assembly
 for QDOS and SMSQ/E. It runs on a stock 128 KB machine and adapts its window
 to larger displays when the operating system reports extended display limits.
 
+QLvi 1.2.1 uses a green window border and white text on a black background.
+The status line shows errors and warnings in red, including failed searches
+and attempts to quit with unsaved changes. Prompts and file information
+remain white.
+
 ## Installation
 
 Download the [`qlvi` binary](https://raw.githubusercontent.com/steve-at-oblique/qlvi/main/qlvi)

@@ -1,4 +1,4 @@
-; QLvi Milestone 4. Talent/Quanta, MC68000. SEXEC data space: 1280.
+; QLvi Milestone 4. Talent/Quanta, MC68000. SEXEC data space: 1408.
 ; The gap divides two spans of original file bytes. Model positions
 ; are logical byte offsets independent of the gap position.
 ; A6 is job state, A5 is the private console, A4 is the loading channel.
@@ -168,7 +168,8 @@ cl_note     equ 1093                ; status row temporarily shows close warning
 pe_read     equ 1094
 pe_def      equ pe_read+24           ; null list pointer, then main window
 pe_keys     equ pe_def+12
-state_size  equ pe_def+24
+msg_red     equ pe_def+24
+state_size  equ msg_red+2
 gutter      equ 11
 redraw_one  equ 126
 redraw_two  equ 127
@@ -181,6 +182,7 @@ start   bra     main
 main    movea.l a7,a1
         lea     0-state_size(a7),a7
         movea.l a7,a6
+        clr.b   msg_red(a6)
         clr.w   pe_mode(a6)          ; also clear cl_note
         clr.l   find_len(a6)
         clr.w   num_width(a6)
@@ -265,7 +267,7 @@ show_error
         move.l  d7,d0
         neg.l   d0
         bsr     decimal
-        bsr     set_status
+        bsr     set_warn
         bsr     draw_status
         bsr     get_key
         move.l  d7,d0
@@ -455,6 +457,7 @@ half    cmpi.b  #4,d1
         bra     edit_command
 
 colon_start
+        clr.b   msg_red(a6)
         move.b  d1,key_prefix(a6)
         move.b  d1,status_buf(a6)
         move.w  #1,status_len(a6)
@@ -547,12 +550,12 @@ colon_q
         cmpi.b  #'!',1(a0)
         beq.s   quit
 bad_cmd lea     unknown_msg(pc),a0
-        bra     show_msg
+        bra     warn_msg
 check_mod
         tst.b   modified(a6)
         beq.s   quit
         lea     changed_msg(pc),a0
-        bra     show_msg
+        bra     warn_msg
 quit    moveq   #0,d0
         bra     finish
 clear_msg
@@ -560,10 +563,10 @@ clear_msg
         clr.w   status_len(a6)
         st      status_dirty(a6)
         bra     refresh
-show_msg
+warn_msg
         lea     status_buf(a6),a1
         bsr     append
-        bsr     set_status
+        bsr     set_warn
         bra     refresh
 
 find_off
@@ -644,7 +647,7 @@ find_have
         bne.s   find_run
 find_none
         lea     no_find(pc),a0
-        bra     show_msg
+        bra     warn_msg
 find_run
         move.b  d6,find_show(a6)
         clr.b   find_wrap(a6)
@@ -703,7 +706,7 @@ find_cmp
 wrap_msg
         lea     status_buf(a6),a1
         bsr     append
-        bsr     set_status
+        bsr     set_warn
 find_move
         bsr     position_edit
         st      status_dirty(a6)
@@ -713,7 +716,7 @@ find_diff
         bpl.s   find_step
 find_fail
         lea     not_found(pc),a0
-        bra     show_msg
+        bra     warn_msg
 
 ; Seek a one-based line number, clamped to the document.
 seek_num
@@ -789,7 +792,7 @@ edit_name
         tst.b   modified(a6)
         beq.s   edit_load
         lea     edit_warn(pc),a0
-        bra     show_msg
+        bra     warn_msg
 edit_load
         lea     tmp_path(a6),a1
         move.w  d4,(a1)+
@@ -847,7 +850,7 @@ edit_err
         move.l  d7,d0
         neg.l   d0
         bsr     decimal
-        bsr     set_status
+        bsr     set_warn
         bra     refresh
 
 set_cmd moveq   #gutter,d6
@@ -1151,7 +1154,7 @@ wg_done
         rts
 
 ; Screen limits mirror QLbrowser's IOP.FLIM probe. The private console
-; is opened first for this query, then defined once with a two-pixel white border.
+; is opened first for this query, then defined once with a two-pixel green border.
 setup_view
         moveq   #0,d7
         lea     geometry(a6),a1
@@ -1337,7 +1340,7 @@ redraw_win
         bra     console
 define_win
         lea     win_rect(a6),a1
-        moveq   #7,d1
+        moveq   #4,d1               ; green border
         moveq   #2,d2
         moveq   #sd_wdef,d0
         bra     console
@@ -2963,7 +2966,7 @@ edit_nomem
         st      view_dirty(a6)
 memory_msg
         lea     mem_msg(pc),a0
-        bra     show_msg
+        bra     warn_msg
 
 allow_text
         cmpi.b  #9,d1
@@ -3516,7 +3519,10 @@ write_ready
         bne     quit
 write_done
         lea     written_msg(pc),a0
-        bra     show_msg
+        lea     status_buf(a6),a1
+        bsr     append
+        bsr     set_status
+        bra     refresh
 wrote_empty
         bsr     initial_status
         clr.b   new_file(a6)
@@ -3528,7 +3534,7 @@ wrote_empty
         bra     refresh
 empty_write
         lea     empty_msg(pc),a0
-        bra     show_msg
+        bra     warn_msg
 write_err
         move.l  d0,d7
         lea     status_buf(a6),a1
@@ -3539,7 +3545,7 @@ write_err
         move.l  d7,d0
         neg.l   d0
         bsr     decimal
-        bsr     set_status
+        bsr     set_warn
         bra     refresh
 bak_error
         lea     recover_msg(pc),a0
@@ -3547,7 +3553,7 @@ bak_error
         lea     bak_path(a6),a0
         move.w  (a0)+,d4
         bsr.s   emit_name
-        bsr     set_status
+        bsr     set_warn
         bra     refresh
 
 copy_name
@@ -3877,7 +3883,7 @@ paste_start
         tst.l   yank_used(a6)
         bne.s   have_yank
         lea     no_yank(pc),a0
-        bra     show_msg
+        bra     warn_msg
 have_yank
         bsr     prep_edit
         move.l  cur_byte(a6),d5
@@ -4150,7 +4156,7 @@ undo_change
         tst.l   undo_used(a6)
         bne.s   undo_start
         lea     no_undo(pc),a0
-        bra     show_msg
+        bra     warn_msg
 undo_start
         st      undo_busy(a6)
 undo_loop
@@ -4217,7 +4223,7 @@ dot_start
         move.b  dot_cmd(a6),d1
         bne.s   dot_run
         lea     no_dot(pc),a0
-        bra     show_msg
+        bra     warn_msg
 dot_run tst.w   op_num(a6)
         bne.s   dot_count
         move.w  dot_num(a6),op_num(a6)
@@ -4670,7 +4676,20 @@ status_fits
         move.l  (a7)+,d4
         tst.w   d2
         beq     empty_row
-        bra     send_bytes
+        tst.b   cl_note(a6)
+        bne.s   red_text
+        tst.b   msg_red(a6)
+        beq     send_bytes
+red_text
+        movem.l d2/a1,-(a7)
+        moveq   #2,d1               ; red for the warning alone
+        moveq   #sd_setin,d0
+        bsr     console
+        movem.l (a7)+,d2/a1
+        bsr     send_bytes
+        moveq   #7,d1               ; restore white for all other output
+        moveq   #sd_setin,d0
+        bra     console
 
 ; Keep the saved search visible beside status messages. Reserve room for
 ; the message and shorten the displayed pattern when the row is too narrow.
@@ -4797,6 +4816,11 @@ show_counts
         lea     bytes_msg(pc),a0
         bsr.s   append
 set_status
+        clr.b   msg_red(a6)
+        bra.s   stat_end
+set_warn
+        st      msg_red(a6)
+stat_end
         lea     status_buf(a6),a0
         sub.l   a0,a1
         move.w  a1,status_len(a6)
