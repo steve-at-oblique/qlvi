@@ -8,8 +8,8 @@
 ; SPDX-License-Identifier: BSD-2-Clause
 ;
 ; Description:
-;   Native vi-style editor. The gap divides the file into two live spans.
-;   Logical offsets exclude the gap, even while it moves.
+;   QLvi is a vi-style text editor written in Motorola 68000 assembly.
+;   It runs on a stock 128 KB Sinclair QL and adapts to larger displays.
 ;
 ; Dependencies:
 ;   QDOS or SMSQ/E. Pointer Environment services are optional.
