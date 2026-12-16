@@ -16,7 +16,7 @@
 ;
 ; Notes:
 ;   The transfer header precedes the loadable image. PC-relative references keep
-;   the job relocatable. Explicit short branches retain the original layout.
+;   the job relocatable. The entry branch must occupy four bytes.
 ;=============================================================================
 
 ; BSD 2-Clause License
@@ -329,7 +329,9 @@ ROW_CHUNK       equ     256                     ; Bytes staged per console write
 ;   D0-D7, A0-A6, CCR
 ;-----------------------------------------------------------------------------
 start:
-        bra.w   main
+; Keep JOB_MAGIC at offset six even when vasm shortens other branches.
+; Encode BRA.W directly. Its displacement is relative to the extension word.
+        dc.w    $6000,main-*
         dc.w    0,JOB_MAGIC,4
         dc.b    'QLvi'
 
@@ -4769,17 +4771,15 @@ close_old:
         bsr.w   close_saved
         bra.w   drop_temp
 
-; SAVE_WARN is set before rename. A failed rename can therefore report a
-; possible backup even when the original path never moved.
+; Only a successful rename creates a recovery file. Until then, report
+; the original QDOS error and leave the existing target alone.
 move_old:
-        bset    #SAVE_WARN,SAVE_KIND(a6)
         lea     BAK_PATH(a6),a1
         moveq   #OS_RNAM,d0
         bsr.w   file_io
         tst.l   d0
         bne.s   close_old
         bset    #SAVE_BACKUP,SAVE_KIND(a6)
-        bclr    #SAVE_WARN,SAVE_KIND(a6)
         bsr.w   close_saved
         tst.l   d0
         bne.s   rollback
@@ -4815,7 +4815,9 @@ rollback:
         lea     BAK_PATH(a6),a0
         lea     SAVE_PATH(a6),a3
         bsr.s   rename_file
-        tst.l   d0
+; D4 tracks the rename independently of close. Once restored, the old
+; file is back at SAVE_PATH even if closing its channel failed.
+        tst.l   d4
         beq.s   save_failure
         bset    #SAVE_WARN,SAVE_KIND(a6)
 save_failure:

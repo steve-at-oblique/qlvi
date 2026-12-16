@@ -5,7 +5,8 @@ It is an independent implementation written in native Motorola 68000 assembly
 for QDOS and SMSQ/E. It runs on a stock 128 KB machine and adapts its window
 to larger displays when the operating system reports extended display limits.
 
-QLvi 1.2.2 adjusts mouse wheel scrolling to the height of the editor window.
+QLvi 1.2.3 corrects misleading backup warnings after a failed save.
+Mouse wheel scrolling adjusts to the height of the editor window.
 The window has a green border and white text on a black background.
 The status line shows errors and warnings in red, including failed searches
 and attempts to quit with unsaved changes. Prompts and file information
@@ -47,7 +48,7 @@ Transfer `qlvi_rext` as a raw binary and `qlvi` as a native QDOS executable.
 Load the extension once per boot. On stock QDOS, use:
 
 ```basic
-base=RESPR(698)
+base=RESPR(682)
 LBYTES mdv1_qlvi_rext,base
 CALL base
 QLVI_USE "mdv1_qlvi"
@@ -203,20 +204,32 @@ Use GNU Make and the Motorola syntax version of vasm (tested with 2.0f).
 From the repository root, run `make` to build both files. If the assembler
 is outside your PATH, use `make VASM=/path/to/vasmm68k_mot`.
 
-| Output | Format | Size for 1.2.2 |
+| Output | Format | Size for 1.2.3 |
 | --- | --- | ---: |
-| `qlvi` | QDOS executable with 30-byte inline transfer header | 12,996 bytes |
-| `qlvi_rext` | Raw resident extension for LRESPR or LBYTES | 698 bytes |
+| `qlvi` | QDOS executable with 30-byte inline transfer header | 12,844 bytes |
+| `qlvi_rext` | Raw resident extension for LRESPR or LBYTES | 682 bytes |
 
 The editor source emits the header and requests 1,408 bytes of job data
-space. The Makefile selects the original MC68000 and disables automatic
-instruction shortening. Both sources include the QDOS definitions in
-`qdos.inc`.
+space. The Makefile targets the original MC68000 and enables vasm's
+`-opt-size` and `-opt-allbra` optimizations. The four-byte job entry branch
+keeps the QDOS signature at offset six. Both sources include `qdos.inc`.
 
 For a byte comparison with the files already in the repository, run
 `make check` **before** rebuilding. It assembles both sources in temporary
 storage and leaves the existing files untouched. Use `make -B` to force
 a rebuild even when the outputs are up to date.
+
+### Verify the QL release archive
+
+After each version bump, run `make check-zip` with the QL-built
+`qlvi_zip` in the repository root. This runs `make check` first, then uses
+`unzip` to compare the archived `qlvi` with the local build. It accepts
+the complete transfer file or the native executable payload without the
+30-byte transfer header. It also checks `qlvi_rext` if included.
+
+The check reports a missing archive, missing editor, duplicate binaries
+or mismatched contents. It never modifies the archive. A payload match
+verifies code identity only. Check native executable metadata on the QL.
 
 ## Related Projects
 
