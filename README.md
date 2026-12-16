@@ -14,12 +14,41 @@ remain white.
 
 ## Installation
 
+### Physical Sinclair QL
+
+Download [`qlvi_zip`](https://raw.githubusercontent.com/steve-at-oblique/qlvi/main/qlvi_zip)
+and transfer the archive intact to your QL as `win1_qlvi_zip`. Extract it
+on the QL with QDOS UnZip so the editor retains its executable metadata.
+
+With Toolkit II and UnZip installed as `win1_unzip`, enter this command
+in SuperBASIC to extract both files to `win1_`:
+
+```basic
+EW win1_unzip; "-d win1_ win1_qlvi_zip"
+```
+
+Adjust the device names and UnZip path to suit your system. The archive
+contains both files:
+
+- `qlvi` is the editor executable.
+- `qlvi_rext` is the optional [resident SuperBASIC extension](#resident-superbasic-command).
+
+### QL emulator
+
 Download the [`qlvi` binary](https://raw.githubusercontent.com/steve-at-oblique/qlvi/main/qlvi)
-with your browser on a PC, Mac, or Raspberry Pi. The downloaded file
-already includes the 30-byte emulator executable header. Put the file on
-a drive your QL emulator can access and run it as downloaded.
+with your browser on a PC, Mac, or Raspberry Pi. The download already
+includes a 30-byte Q-emuLator-style QDOS file header with the executable
+type (1) and 1,408 bytes of data space. The SNL driver reads this header.
+
+You can run `qlvi` as downloaded from the following emulator host drives.
+
+- Q-emuLator and sQLux recognize it in attached host folders.
+- SMSQmulator recognizes it through `SFA` drives.
+- QPC2 v5 recognizes it through `DOS` drives.
 
 **You do not need to use `SEXEC`.**
+
+### Run QLvi
 
 On SMSQ/E or with Toolkit II, run:
 
