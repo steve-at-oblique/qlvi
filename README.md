@@ -197,36 +197,26 @@ Save changes before using `:e`, or use `:e!` to discard them when the
 new file opens. If opening or reading the new file fails, the current
 buffer and its unsaved changes are kept.
 
-## Build with Talent/Quanta Assembler Workbench 2.02
+## Build with vasmm68k_mot
 
-Transfer both assembly sources as plain text. Use an expanded-memory
-emulator for Workbench. Substitute your own device prefix as needed.
+Use GNU Make and the Motorola syntax version of vasm (tested with 2.0f).
+From the repository root, run `make` to build both files. If the assembler
+is outside your PATH, use `make VASM=/path/to/vasmm68k_mot`.
 
-### Assemble the executable
+| Output | Format | Size for 1.2.2 |
+| --- | --- | ---: |
+| `qlvi` | QDOS executable with 30-byte inline transfer header | 12,996 bytes |
+| `qlvi_rext` | Raw resident extension for LRESPR or LBYTES | 698 bytes |
 
-```text
-Cmd> heap &16384
-Cmd> asm <start> mdv1_
-Asm> in mdv1_qlvi_asm
-Cmd> sexec mdv1_qlvi <start> <last-word> &1408
-```
+The editor source emits the header and requests 1,408 bytes of job data
+space. The Makefile selects the original MC68000 and disables automatic
+instruction shortening. Both sources include the QDOS definitions in
+`qdos.inc`.
 
-Use the hexadecimal start address reported by `heap`. Subtract two from
-the reported assembly end address to get `<last-word>`. Preserve the QDOS
-executable metadata when copying the resulting file.
-
-### Assemble the resident extension
-
-```text
-Cmd> heap &4096
-Cmd> asm <start> mdv1_
-Asm> in mdv1_qlvi_rext_asm
-Cmd> sbytes mdv1_qlvi_rext <start> <end>
-```
-
-Use the reported assembly end address for `<end>`. The current build is
-698 bytes. If you change the source and the size changes, use the new size
-in the `RESPR` call.
+For a byte comparison with the files already in the repository, run
+`make check` **before** rebuilding. It assembles both sources in temporary
+storage and leaves the existing files untouched. Use `make -B` to force
+a rebuild even when the outputs are up to date.
 
 ## Related Projects
 
